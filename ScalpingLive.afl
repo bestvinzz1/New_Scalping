@@ -1,0 +1,267 @@
+_SECTION_BEGIN("Scalping Live");
+
+// ==========================================================
+// UNIVERSE FILTER
+// ==========================================================
+
+Ticker = Name();
+
+IsFourLetter =
+    StrLen(Ticker) == 4;
+
+ExcludeX =
+    StrLeft(Ticker, 1) != "X";
+
+ExcludeIndex =
+    Ticker != "ISSI"
+    AND Ticker != "LQ45";
+
+Universe =
+    IsFourLetter
+    AND ExcludeX
+    AND ExcludeIndex;
+
+
+// ==========================================================
+// DAILY DATA
+// ==========================================================
+
+ClosePrice = C;
+HighPrice  = H;
+LowPrice   = L;
+Volume     = V;
+
+
+// ==========================================================
+// RANGE %
+// ==========================================================
+
+RangePct =
+    IIf(
+        LowPrice > 0,
+        (HighPrice - LowPrice) / LowPrice * 100,
+        0
+    );
+
+
+// ==========================================================
+// STOCK 75%
+// ==========================================================
+
+Stock75 =
+    LowPrice +
+    0.75 * (HighPrice - LowPrice);
+
+
+// ==========================================================
+// DAILY GAIN %
+// ==========================================================
+
+PreviousClose = Ref(ClosePrice, -1);
+
+DailyGain =
+    IIf(
+        PreviousClose > 0,
+        (ClosePrice / PreviousClose - 1) * 100,
+        0
+    );
+
+
+// ==========================================================
+// DAILY VALUE
+// ==========================================================
+//
+// Gunakan sumber Value yang selama ini sudah menghasilkan
+// kolom "Value (Bio)" dengan benar.
+//
+// Jika Value Anda memang berasal dari data Value harian,
+// masukkan variabel tersebut di sini.
+//
+// Contoh:
+// DailyValue = Value;
+//
+// ==========================================================
+
+DailyValue = Volume*Close;
+
+
+// ==========================================================
+// VWAP / AVERAGE DAILY PRICE
+// ==========================================================
+
+VWAP =
+    IIf(
+        Volume > 0,
+        DailyValue / Volume,
+        0
+    );
+
+
+// ==========================================================
+// ATR
+// ==========================================================
+
+ATR14 =
+    ATR(14);
+
+ATR14Pct =
+    IIf(
+        ClosePrice > 0,
+        ATR14 / ClosePrice * 100,
+        0
+    );
+
+
+// ==========================================================
+// TODAY / LAST BAR
+// ==========================================================
+
+LastBar =
+    BarIndex() == LastValue(BarIndex());
+
+
+// ==========================================================
+// SCREEN CONDITION
+// ==========================================================
+//
+// Stock harus berada di atas Stock 75%
+// dan di atas VWAP.
+//
+// ==========================================================
+
+VWAP_OK =
+    VWAP > 0
+    AND ClosePrice >= VWAP;
+
+Stock75_OK =
+    ClosePrice >= Stock75;
+
+ScreenCondition =
+    Universe
+    AND LastBar
+    AND Stock75_OK
+    AND VWAP_OK
+    AND DailyValue>5000000000;
+
+
+// ==========================================================
+// EXPLORATION
+// ==========================================================
+
+Filter = ScreenCondition;
+
+
+// ==========================================================
+// COLUMNS
+// ==========================================================
+
+
+AddColumn(
+    ClosePrice,
+    "Close",
+    1.2
+);
+
+AddColumn(
+    HighPrice,
+    "High",
+    1.2
+);
+
+AddColumn(
+    LowPrice,
+    "Low",
+    1.2
+);
+
+AddColumn(
+    RangePct,
+    "Range %",
+    1.2
+);
+
+AddColumn(
+    Stock75,
+    "Stock 75%",
+    1.2
+);
+
+AddColumn(
+    DailyGain,
+    "Daily Gain %",
+    1.2
+);
+
+AddColumn(
+    VWAP,
+    "VWAP",
+    1.2
+);
+
+AddColumn(
+    ATR14,
+    "ATR14",
+    1.2
+);
+
+AddColumn(
+    ATR14Pct,
+    "ATR14 %",
+    1.2
+);
+
+AddColumn(
+    DailyValue / 1000000000,
+    "Value (Bio)",
+    1.2
+);
+
+AddColumn(
+    IIf(
+        VWAP > 0,
+        1,
+        0
+    ),
+    "VWAP OK?",
+    1.0
+);
+
+AddColumn(
+    IIf(
+        ClosePrice >= Stock75,
+        1,
+        0
+    ),
+    "C > Stock75?",
+    1.0
+);
+
+AddColumn(
+    IIf(
+        ClosePrice >= VWAP,
+        1,
+        0
+    ),
+    "VWAP OK?",
+    1.0
+);
+
+
+// ==========================================================
+// TITLE
+// ==========================================================
+
+Title =
+    EncodeColor(colorWhite)
+    + Name()
+    + " | Close: "
+    + NumToStr(ClosePrice, 1.2)
+    + " | Stock75: "
+    + NumToStr(Stock75, 1.2)
+    + " | VWAP: "
+    + NumToStr(VWAP, 1.2)
+    + " | Gain: "
+    + NumToStr(DailyGain, 1.2)
+    + "%";
+
+_SECTION_END();
