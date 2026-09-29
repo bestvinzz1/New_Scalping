@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+
+data/_scan_buffer.csv
+data/scalping.db
