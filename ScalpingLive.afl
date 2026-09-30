@@ -1,6 +1,5 @@
 _SECTION_BEGIN("Scalping Live");
 
-
 // ==========================================================
 // UNIVERSE FILTER
 // ==========================================================
@@ -24,26 +23,13 @@ Universe =
 
 
 // ==========================================================
-// CURRENT / LAST PRICE
+// DAILY DATA
 // ==========================================================
-//
-// C = harga pada bar terakhir.
-// Pada chart/scanner intraday, bar terakhir
-// merepresentasikan harga berjalan terakhir yang
-// diterima AmiBroker.
-//
 
 ClosePrice = C;
-
-
-// ==========================================================
-// INTRADAY HIGH / LOW
-// ==========================================================
-
-HighPrice = H;
-LowPrice  = L;
-
-VolumeBar = V;
+HighPrice  = H;
+LowPrice   = L;
+Volume     = V;
 
 
 // ==========================================================
@@ -61,9 +47,6 @@ RangePct =
 // ==========================================================
 // STOCK 75%
 // ==========================================================
-//
-// Berdasarkan High dan Low bar yang sedang aktif.
-//
 
 Stock75 =
     LowPrice +
@@ -71,27 +54,10 @@ Stock75 =
 
 
 // ==========================================================
-// PREVIOUS DAY CLOSE
-// ==========================================================
-//
-// Ambil closing price hari perdagangan sebelumnya,
-// bukan close bar sebelumnya.
-//
-
-PreviousClose =
-    TimeFrameGetPrice(
-        "C",
-        inDaily,
-        -1
-    );
-
-
-// ==========================================================
 // DAILY GAIN %
 // ==========================================================
-//
-// Last Price vs Previous Day Close
-//
+
+PreviousClose = Ref(ClosePrice, -1);
 
 DailyGain =
     IIf(
@@ -102,149 +68,31 @@ DailyGain =
 
 
 // ==========================================================
-// NEW DAY DETECTION
-// ==========================================================
-
-NewDay =
-    DateNum() != Ref(
-        DateNum(),
-        -1
-    );
-
-
-// ==========================================================
-// INTRADAY CUMULATIVE VOLUME
-// ==========================================================
-
-CumVolume =
-    Cum(
-        VolumeBar
-    );
-
-
-// ==========================================================
-// INTRADAY CUMULATIVE VALUE
+// DAILY VALUE
 // ==========================================================
 //
-// Menggunakan Close × Volume per bar.
+// Gunakan sumber Value yang selama ini sudah menghasilkan
+// kolom "Value (Bio)" dengan benar.
 //
-// Ini menghasilkan cumulative traded value
-// selama hari berjalan.
+// Jika Value Anda memang berasal dari data Value harian,
+// masukkan variabel tersebut di sini.
 //
-
-BarValue =
-    ClosePrice *
-    VolumeBar;
-
-CumValue =
-    Cum(
-        BarValue
-    );
-
-
-// ==========================================================
-// INTRADAY CUMULATIVE PRICE x VOLUME
-// ==========================================================
+// Contoh:
+// DailyValue = Value;
 //
-// Untuk VWAP.
-//
+// ==========================================================
 
-CumPriceVolume =
-    Cum(
-        ClosePrice *
-        VolumeBar
-    );
+DailyValue = Volume*Close;
 
 
 // ==========================================================
-// VALUE / VOLUME AT START OF DAY
+// VWAP / AVERAGE DAILY PRICE
 // ==========================================================
-//
-// Ambil cumulative value sebelum hari ini dimulai.
-//
-
-StartCumVolume =
-    ValueWhen(
-        NewDay,
-        Ref(
-            CumVolume,
-            -1
-        ),
-        1
-    );
-
-StartCumValue =
-    ValueWhen(
-        NewDay,
-        Ref(
-            CumValue,
-            -1
-        ),
-        1
-    );
-
-StartCumPriceVolume =
-    ValueWhen(
-        NewDay,
-        Ref(
-            CumPriceVolume,
-            -1
-        ),
-        1
-    );
-
-
-// ==========================================================
-// DAILY CUMULATIVE VOLUME
-// ==========================================================
-
-DailyVolume =
-    CumVolume -
-    Nz(
-        StartCumVolume
-    );
-
-
-// ==========================================================
-// DAILY CUMULATIVE VALUE
-// ==========================================================
-
-DailyValue =
-    CumValue -
-    Nz(
-        StartCumValue
-    );
-
-
-// ==========================================================
-// DAILY CUMULATIVE PRICE x VOLUME
-// ==========================================================
-
-DailyPriceVolume =
-    CumPriceVolume -
-    Nz(
-        StartCumPriceVolume
-    );
-
-
-// ==========================================================
-// VWAP
-// ==========================================================
-//
-// VWAP hari berjalan:
-//
-// SUM(Price × Volume)
-// -------------------
-// SUM(Volume)
-//
-// Karena menggunakan cumulative intraday data,
-// VWAP akan terus berubah sepanjang hari.
-//
 
 VWAP =
     IIf(
-        DailyVolume > 0,
-        DailyPriceVolume / DailyVolume,
+        Volume > 0,
+        DailyValue / Volume,
         0
     );
 
@@ -254,9 +102,7 @@ VWAP =
 // ==========================================================
 
 ATR14 =
-    ATR(
-        14
-    );
+    ATR(14);
 
 ATR14Pct =
     IIf(
@@ -267,70 +113,48 @@ ATR14Pct =
 
 
 // ==========================================================
-// LAST BAR
+// TODAY / LAST BAR
 // ==========================================================
 
 LastBar =
-    BarIndex()
-    ==
-    LastValue(
-        BarIndex()
-    );
+    BarIndex() == LastValue(BarIndex());
 
 
 // ==========================================================
-// VWAP CONDITION
+// SCREEN CONDITION
+// ==========================================================
+//
+// Stock harus berada di atas Stock 75%
+// dan di atas VWAP.
+//
 // ==========================================================
 
 VWAP_OK =
     VWAP > 0
     AND ClosePrice >= VWAP;
 
-
-// ==========================================================
-// STOCK 75 CONDITION
-// ==========================================================
-
 Stock75_OK =
     ClosePrice >= Stock75;
-
-
-// ==========================================================
-// VALUE CONDITION
-// ==========================================================
-
-Value_OK =
-    DailyValue > 5000000000;
-
-
-// ==========================================================
-// FINAL SCREEN CONDITION
-// ==========================================================
 
 ScreenCondition =
     Universe
     AND LastBar
     AND Stock75_OK
     AND VWAP_OK
-    AND Value_OK;
+    AND DailyValue>5000000000;
 
 
 // ==========================================================
-// EXPLORATION FILTER
+// EXPLORATION
 // ==========================================================
 
-Filter =
-    ScreenCondition;
+Filter = ScreenCondition;
 
 
 // ==========================================================
 // COLUMNS
 // ==========================================================
 
-
-// ----------------------------------------------------------
-// LAST PRICE
-// ----------------------------------------------------------
 
 AddColumn(
     ClosePrice,
@@ -339,37 +163,10 @@ AddColumn(
 );
 
 AddColumn(
-    Aux1,
-    "Aux1",
-    1.2
-);
-
-
-// ----------------------------------------------------------
-// PREVIOUS DAY CLOSE
-// ----------------------------------------------------------
-
-AddColumn(
-    PreviousClose,
-    "Prev Close",
-    1.2
-);
-
-
-// ----------------------------------------------------------
-// HIGH
-// ----------------------------------------------------------
-
-AddColumn(
     HighPrice,
     "High",
     1.2
 );
-
-
-// ----------------------------------------------------------
-// LOW
-// ----------------------------------------------------------
 
 AddColumn(
     LowPrice,
@@ -377,21 +174,11 @@ AddColumn(
     1.2
 );
 
-
-// ----------------------------------------------------------
-// RANGE
-// ----------------------------------------------------------
-
 AddColumn(
     RangePct,
     "Range %",
     1.2
 );
-
-
-// ----------------------------------------------------------
-// STOCK 75
-// ----------------------------------------------------------
 
 AddColumn(
     Stock75,
@@ -399,43 +186,11 @@ AddColumn(
     1.2
 );
 
-
-// ----------------------------------------------------------
-// DAILY GAIN
-// ----------------------------------------------------------
-
 AddColumn(
     DailyGain,
     "Daily Gain %",
     1.2
 );
-
-
-// ----------------------------------------------------------
-// DAILY VOLUME
-// ----------------------------------------------------------
-
-AddColumn(
-    DailyVolume,
-    "Daily Volume",
-    1.0
-);
-
-
-// ----------------------------------------------------------
-// DAILY VALUE
-// ----------------------------------------------------------
-
-AddColumn(
-    DailyValue / 1000000000,
-    "Value (Bio)",
-    1.2
-);
-
-
-// ----------------------------------------------------------
-// VWAP
-// ----------------------------------------------------------
 
 AddColumn(
     VWAP,
@@ -443,43 +198,11 @@ AddColumn(
     1.2
 );
 
-
-// ----------------------------------------------------------
-// DISTANCE TO VWAP
-// ----------------------------------------------------------
-//
-// Positif = Close di atas VWAP
-// Negatif = Close di bawah VWAP
-//
-
-VWAPDistancePct =
-    IIf(
-        VWAP > 0,
-        (ClosePrice / VWAP - 1) * 100,
-        0
-    );
-
-AddColumn(
-    VWAPDistancePct,
-    "VWAP Dist %",
-    1.2
-);
-
-
-// ----------------------------------------------------------
-// ATR
-// ----------------------------------------------------------
-
 AddColumn(
     ATR14,
     "ATR14",
     1.2
 );
-
-
-// ----------------------------------------------------------
-// ATR %
-// ----------------------------------------------------------
 
 AddColumn(
     ATR14Pct,
@@ -487,25 +210,21 @@ AddColumn(
     1.2
 );
 
-
-// ----------------------------------------------------------
-// VWAP STATUS
-// ----------------------------------------------------------
+AddColumn(
+    DailyValue / 1000000000,
+    "Value (Bio)",
+    1.2
+);
 
 AddColumn(
     IIf(
-        ClosePrice >= VWAP,
+        VWAP > 0,
         1,
         0
     ),
-    "Close >= VWAP",
+    "VWAP OK?",
     1.0
 );
-
-
-// ----------------------------------------------------------
-// STOCK 75 STATUS
-// ----------------------------------------------------------
 
 AddColumn(
     IIf(
@@ -513,22 +232,17 @@ AddColumn(
         1,
         0
     ),
-    "Close >= Stock75",
+    "C > Stock75?",
     1.0
 );
 
-
-// ----------------------------------------------------------
-// VALUE STATUS
-// ----------------------------------------------------------
-
 AddColumn(
     IIf(
-        DailyValue > 5000000000,
+        ClosePrice >= VWAP,
         1,
         0
     ),
-    "Value > 5B",
+    "VWAP OK?",
     1.0
 );
 
@@ -540,45 +254,14 @@ AddColumn(
 Title =
     EncodeColor(colorWhite)
     + Name()
-
     + " | Close: "
-    + NumToStr(
-        ClosePrice,
-        1.2
-    )
-
-    + " | Prev: "
-    + NumToStr(
-        PreviousClose,
-        1.2
-    )
-
+    + NumToStr(ClosePrice, 1.2)
+    + " | Stock75: "
+    + NumToStr(Stock75, 1.2)
     + " | VWAP: "
-    + NumToStr(
-        VWAP,
-        1.2
-    )
-
-    + " | VWAP Dist: "
-    + NumToStr(
-        VWAPDistancePct,
-        1.2
-    )
-    + "%"
-
+    + NumToStr(VWAP, 1.2)
     + " | Gain: "
-    + NumToStr(
-        DailyGain,
-        1.2
-    )
-    + "%"
-
-    + " | Value: Rp "
-    + NumToStr(
-        DailyValue / 1000000000,
-        1.2
-    )
-    + " Bio";
-
+    + NumToStr(DailyGain, 1.2)
+    + "%";
 
 _SECTION_END();

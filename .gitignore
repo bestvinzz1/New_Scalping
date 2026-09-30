@@ -1,5 +1,20 @@
 __pycache__/
 *.pyc
 
-data/_scan_buffer.csv
-data/scalping.db
+# Runtime data
+data/*.db
+data/*.csv
+
+core/data/*.db
+core/data/*.csv
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+
+# Backup files
+*.bak
+
+# Local environment
+.env
