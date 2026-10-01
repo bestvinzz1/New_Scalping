@@ -10,13 +10,13 @@ from config import (
 )
 
 
-from telegram_alert import (
+from integrations.telegram.alert import (
     TelegramAlert
 )
 
 
-from amibroker_controller import (
-    AmiBrokerController
+from integrations.amibroker.controller import (
+    AmibrokerController
 )
 
 
@@ -448,8 +448,11 @@ def print_current(
 
 
         close = row.get(
-            "Close",
-            ""
+            "Last Price",
+            row.get(
+                "Close",
+                ""
+            )
         )
 
 
@@ -523,16 +526,10 @@ def print_events(
 
             daily_gain = get_number(
                 row,
-                "Daily Gain %",
+                "Today %",
                 0
             )
 
-
-            vwap = get_number(
-                row,
-                "VWAP",
-                0
-            )
 
 
             print(
@@ -540,7 +537,6 @@ def print_events(
                 f"{ticker:<6} "
                 f"Rank=#{rank:<3} "
                 f"Gain={daily_gain:+.2f}% "
-                f"VWAP={vwap:.2f} "
                 f"Value={format_value(row)}"
             )
 
@@ -689,7 +685,7 @@ def main():
     # ========================================================
 
     controller = (
-        AmiBrokerController()
+        AmibrokerController()
     )
 
 
@@ -819,6 +815,21 @@ def main():
                 f"Today rows    : {len(today_rows)}"
             )
 
+            print()
+            print("TODAY ROWS DEBUG")
+
+            for row in today_rows:
+
+                print(
+                    row.get("Ticker", ""),
+                    "| Close =", row.get("Close", ""),
+                    "| Stock75 =", row.get("Stock 75%", ""),
+                    "| Stock75_alt =", row.get("Stock75%", ""),
+                    "| ALERT =", row.get("ALERT Close=High", "")
+                )
+
+            
+
 
             # =================================================
             # STATE ENGINE
@@ -864,8 +875,32 @@ def main():
             # TELEGRAM
             # =================================================
 
+            # =================================================
+            # TELEGRAM
+            # =================================================
+
+            # -------------------------------------------------
+            # CURRENT FILTER
+            # -------------------------------------------------
+
+            telegram.send_filter(
+                events["current"]
+            )
+
+            # -------------------------------------------------
+            # EXISTING EVENTS
+            # -------------------------------------------------
+
             telegram.send_events(
                 events
+            )
+
+            # -------------------------------------------------
+            # CLOSE = HIGH ALERT
+            # -------------------------------------------------
+
+            telegram.send_close_high_alerts(
+                events["current"]
             )
 
 

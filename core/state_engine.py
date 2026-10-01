@@ -2,21 +2,8 @@
 # STATE ENGINE
 # ============================================================
 
+
 class StateEngine:
-
-    # ========================================================
-    # EXIT RULE
-    #
-    # OUT jika:
-    #
-    # Close < VWAP - 1%
-    #
-    # atau:
-    #
-    # Close < VWAP * 0.99
-    # ========================================================
-
-    EXIT_BUFFER = 0.01
 
     # ========================================================
     # INIT
@@ -24,30 +11,22 @@ class StateEngine:
 
     def __init__(self):
 
-        # ----------------------------------------------------
-        # Saham yang sedang ACTIVE
-        # ----------------------------------------------------
-
+        # Saham yang sedang aktif di Current List
         self.previous_map = {}
 
-        # ----------------------------------------------------
-        # Semua ticker yang pernah masuk scanner
-        # ----------------------------------------------------
-
+        # Saham yang pernah masuk sebelumnya
         self.seen_tickers = set()
 
-        # ----------------------------------------------------
-        # Ticker yang sudah benar-benar OUT
-        # ----------------------------------------------------
-
-        self.out_tickers = set()
 
     # ========================================================
     # NUMBER
     # ========================================================
 
-    @staticmethod
-    def _number(value, default=0.0):
+    def _number(
+        self,
+        value,
+        default=0.0
+    ):
 
         try:
 
@@ -56,7 +35,7 @@ class StateEngine:
 
             text = str(value).strip()
 
-            if not text:
+            if text == "":
                 return default
 
             return float(
@@ -67,51 +46,15 @@ class StateEngine:
 
             return default
 
-    # ========================================================
-    # TICKER
-    # ========================================================
-
-    @staticmethod
-    def _ticker(row):
-
-        return str(
-            row.get(
-                "Ticker",
-                ""
-            )
-        ).strip().upper()
-
-    # ========================================================
-    # CLOSE
-    # ========================================================
-
-    def _close(self, row):
-
-        return self._number(
-            row.get(
-                "Close",
-                0
-            )
-        )
-
-    # ========================================================
-    # VWAP
-    # ========================================================
-
-    def _vwap(self, row):
-
-        return self._number(
-            row.get(
-                "VWAP",
-                0
-            )
-        )
 
     # ========================================================
     # VALUE
     # ========================================================
 
-    def _value(self, row):
+    def _value(
+        self,
+        row
+    ):
 
         return self._number(
             row.get(
@@ -120,136 +63,130 @@ class StateEngine:
             )
         )
 
+
     # ========================================================
-    # EXIT LEVEL
+    # EXIT FLAG
+    # ========================================================
     #
-    # VWAP - 1%
+    # EXIT berasal langsung dari AFL.
+    #
+    # EXIT = 1
+    # -> Stock Position < 50%
+    #
+    # Python TIDAK menghitung ulang exit level.
+    #
     # ========================================================
 
-    def _exit_level(self, row):
+    def _is_exit(
+        self,
+        row
+    ):
 
-        vwap = self._vwap(row)
-
-        if vwap <= 0:
-            return 0.0
-
-        return (
-            vwap
-            * (1.0 - self.EXIT_BUFFER)
+        exit_flag = self._number(
+            row.get(
+                "EXIT",
+                0
+            )
         )
 
-    # ========================================================
-    # CHECK EXIT
-    #
-    # OUT hanya jika:
-    #
-    # Close < VWAP * 0.99
-    #
-    # Jadi kalau:
-    #
-    # Close = 100
-    # VWAP  = 100
-    #
-    # Exit level = 99
-    #
-    # Close 100  -> ACTIVE
-    # Close 99.5 -> ACTIVE
-    # Close 99   -> ACTIVE
-    # Close 98.9 -> OUT
-    # ========================================================
+        return exit_flag == 1
 
-    def _is_exit(self, row):
-
-        close = self._close(row)
-
-        exit_level = self._exit_level(row)
-
-        if close <= 0:
-            return False
-
-        if exit_level <= 0:
-            return False
-
-        return close < exit_level
 
     # ========================================================
-    # CHECK ENTRY
+    # ENTRY
+    # ========================================================
     #
-    # Entry hanya jika Close >= VWAP
+    # Row yang sampai ke Python sudah melewati Filter AFL.
+    #
+    # Karena AFL sekarang menggunakan:
+    #
+    # ScreenCondition OR ExitSignal
+    #
+    # maka kita harus membedakan:
+    #
+    # EXIT = 1
+    #     -> jalur EXIT
+    #
+    # EXIT = 0
+    #     -> jalur ENTRY / ACTIVE
+    #
     # ========================================================
 
-    def _is_entry(self, row):
+    def _is_entry(
+        self,
+        row
+    ):
 
-        close = self._close(row)
+        return not self._is_exit(
+            row
+        )
 
-        vwap = self._vwap(row)
-
-        if close <= 0:
-            return False
-
-        if vwap <= 0:
-            return False
-
-        return close >= vwap
 
     # ========================================================
-    # SORT BY VALUE
+    # SORT
     # ========================================================
 
-    def _sort_rows(self, rows):
+    def _sort_rows(
+        self,
+        rows
+    ):
 
-        return sorted(
-            rows,
+        rows = list(rows)
+
+        rows.sort(
             key=self._value,
             reverse=True
         )
+
+        return rows
+
 
     # ========================================================
     # UPDATE
     # ========================================================
 
-    def update(self, rows):
+    def update(
+        self,
+        rows
+    ):
 
-        # ====================================================
-        # CLEAN INPUT
-        # ====================================================
+        # ----------------------------------------------------
+        # SORT BY VALUE
+        # ----------------------------------------------------
 
-        clean_rows = []
+        rows = self._sort_rows(
+            rows
+        )
+
+
+        # ----------------------------------------------------
+        # MAP CURRENT AFL RESULT
+        # ----------------------------------------------------
+
+        current_map = {}
 
         for row in rows:
 
-            ticker = self._ticker(row)
+            ticker = str(
+                row.get(
+                    "Ticker",
+                    ""
+                )
+            ).strip().upper()
 
             if not ticker:
                 continue
 
             row["Ticker"] = ticker
 
-            clean_rows.append(row)
+            current_map[
+                ticker
+            ] = row
 
-        # ====================================================
-        # SORT
-        # ====================================================
 
-        clean_rows = self._sort_rows(
-            clean_rows
-        )
-
-        # ====================================================
-        # CURRENT MAP
-        # ====================================================
-
-        current_map = {}
-
-        for row in clean_rows:
-
-            ticker = self._ticker(row)
-
-            current_map[ticker] = row
-
-        # ====================================================
-        # RESULT CONTAINERS
-        # ====================================================
+        # ----------------------------------------------------
+        # RESULT
+        # ----------------------------------------------------
 
         current_rows = []
 
@@ -259,10 +196,9 @@ class StateEngine:
 
         out = []
 
+
         # ====================================================
-        # STEP 1
-        #
-        # PROCESS STOCK YANG SEBELUMNYA ACTIVE
+        # 1. CHECK EXISTING ACTIVE STOCKS
         # ====================================================
 
         for ticker, previous_row in list(
@@ -273,84 +209,87 @@ class StateEngine:
                 ticker
             )
 
+
             # ------------------------------------------------
-            # Kalau ticker tidak ada di exploration sekarang
-            #
-            # Jangan langsung OUT.
-            #
-            # Hilang dari hasil exploration bukan berarti
-            # otomatis turun 1% di bawah VWAP.
+            # STOCK MASIH ADA DI HASIL AFL
             # ------------------------------------------------
 
-            if current_row is None:
+            if current_row is not None:
+
+                # --------------------------------------------
+                # EXIT
+                # --------------------------------------------
+
+                if self._is_exit(
+                    current_row
+                ):
+
+                    out.append(
+                        current_row
+                    )
+
+                    continue
+
+
+                # --------------------------------------------
+                # MASIH ACTIVE
+                # --------------------------------------------
 
                 current_rows.append(
-                    previous_row
+                    current_row
                 )
 
                 continue
 
-            # ------------------------------------------------
-            # UPDATE DATA TERBARU
-            # ------------------------------------------------
 
             # ------------------------------------------------
-            # CHECK EXIT
+            # STOCK TIDAK ADA DI HASIL AFL
             # ------------------------------------------------
-
-            if self._is_exit(
-                current_row
-            ):
-
-                current_row[
-                    "Exit Level"
-                ] = self._exit_level(
-                    current_row
-                )
-
-                out.append(
-                    current_row
-                )
-
-                self.out_tickers.add(
-                    ticker
-                )
-
-                continue
-
-            # ------------------------------------------------
-            # MASIH ACTIVE
+            #
+            # JANGAN langsung OUT.
+            #
+            # Karena row bisa hilang dari Exploration karena
+            # filter AFL berubah.
+            #
+            # Exit hanya berdasarkan EXIT=1.
+            #
             # ------------------------------------------------
 
             current_rows.append(
-                current_row
+                previous_row
             )
 
+
         # ====================================================
-        # STEP 2
-        #
-        # PROCESS STOCK BARU DI CURRENT SCAN
+        # 2. CHECK NEW STOCKS
         # ====================================================
 
         for ticker, row in current_map.items():
 
             # ------------------------------------------------
-            # Sudah diproses sebagai existing
+            # SUDAH ADA DI ACTIVE LIST
             # ------------------------------------------------
 
             if ticker in self.previous_map:
 
                 continue
 
+
             # ------------------------------------------------
-            # Tidak memenuhi entry
+            # EXIT ROW
+            # ------------------------------------------------
+            #
+            # Kalau saham belum pernah masuk Current List,
+            # EXIT=1 tidak boleh dianggap sebagai OUT.
+            #
             # ------------------------------------------------
 
-            if not self._is_entry(
+            if self._is_exit(
                 row
             ):
 
                 continue
+
 
             # ------------------------------------------------
             # NEW IN
@@ -362,51 +301,39 @@ class StateEngine:
                     row
                 )
 
-                current_rows.append(
-                    row
-                )
-
-                continue
 
             # ------------------------------------------------
             # RE-ENTRY
-            #
-            # HANYA kalau sebelumnya memang sudah OUT.
             # ------------------------------------------------
 
-            if ticker in self.out_tickers:
+            else:
 
                 re_entry.append(
                     row
                 )
 
-                self.out_tickers.discard(
-                    ticker
-                )
-
-                current_rows.append(
-                    row
-                )
-
-                continue
 
             # ------------------------------------------------
-            # Pernah terlihat tetapi tidak OUT.
-            #
-            # Jangan kirim alert lagi.
+            # ADD TO CURRENT
             # ------------------------------------------------
 
-            continue
+            current_rows.append(
+                row
+            )
+
 
         # ====================================================
-        # STEP 3
-        #
-        # UPDATE SEEN TICKERS
+        # 3. UPDATE SEEN TICKERS
         # ====================================================
 
         for row in current_rows:
 
-            ticker = self._ticker(row)
+            ticker = str(
+                row.get(
+                    "Ticker",
+                    ""
+                )
+            ).strip().upper()
 
             if ticker:
 
@@ -414,17 +341,21 @@ class StateEngine:
                     ticker
                 )
 
+
         # ====================================================
-        # STEP 4
-        #
-        # BUILD ACTIVE MAP
+        # 4. BUILD NEW ACTIVE MAP
         # ====================================================
 
         new_previous_map = {}
 
         for row in current_rows:
 
-            ticker = self._ticker(row)
+            ticker = str(
+                row.get(
+                    "Ticker",
+                    ""
+                )
+            ).strip().upper()
 
             if not ticker:
                 continue
@@ -433,24 +364,23 @@ class StateEngine:
                 ticker
             ] = row
 
+
         self.previous_map = (
             new_previous_map
         )
 
+
         # ====================================================
-        # STEP 5
-        #
-        # SORT CURRENT
+        # 5. SORT CURRENT
         # ====================================================
 
         current_rows = self._sort_rows(
             current_rows
         )
 
+
         # ====================================================
-        # STEP 6
-        #
-        # ASSIGN RANK
+        # 6. RANK CURRENT
         # ====================================================
 
         for index, row in enumerate(
@@ -460,75 +390,84 @@ class StateEngine:
 
             row["_rank"] = index
 
+
         # ====================================================
-        # STEP 7
-        #
-        # COPY RANK KE EVENT
+        # 7. COPY RANK TO NEW / RE-ENTRY
         # ====================================================
 
         rank_map = {}
 
         for row in current_rows:
 
-            ticker = self._ticker(row)
+            ticker = str(
+                row.get(
+                    "Ticker",
+                    ""
+                )
+            ).strip().upper()
 
-            rank_map[ticker] = row.get(
+            rank_map[
+                ticker
+            ] = row.get(
                 "_rank",
                 "-"
             )
 
-        # ----------------------------------------------------
-        # NEW IN
-        # ----------------------------------------------------
 
         for row in new_in:
 
-            ticker = self._ticker(row)
+            ticker = str(
+                row.get(
+                    "Ticker",
+                    ""
+                )
+            ).strip().upper()
 
             row["_rank"] = rank_map.get(
                 ticker,
                 "-"
             )
 
-        # ----------------------------------------------------
-        # RE-ENTRY
-        # ----------------------------------------------------
 
         for row in re_entry:
 
-            ticker = self._ticker(row)
+            ticker = str(
+                row.get(
+                    "Ticker",
+                    ""
+                )
+            ).strip().upper()
 
             row["_rank"] = rank_map.get(
                 ticker,
                 "-"
             )
 
-        # ----------------------------------------------------
-        # OUT
-        #
-        # Rank yang digunakan adalah rank terakhir
-        # sebelum keluar jika tersedia.
-        # ----------------------------------------------------
+
+        # ====================================================
+        # 8. OUT RANK
+        # ====================================================
 
         for row in out:
 
-            ticker = self._ticker(row)
+            row["_rank"] = "-"
 
-            row["_rank"] = rank_map.get(
-                ticker,
-                row.get(
-                    "_rank",
-                    "-"
-                )
-            )
 
         # ====================================================
-        # RETURN
+        # 9. RETURN EVENTS
         # ====================================================
 
         return {
-            "current": current_rows,
-            "new_in": new_in,
-            "re_entry": re_entry,
-            "out": out
+
+            "current":
+                current_rows,
+
+            "new_in":
+                new_in,
+
+            "re_entry":
+                re_entry,
+
+            "out":
+                out
         }

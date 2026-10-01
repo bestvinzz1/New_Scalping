@@ -9,7 +9,7 @@ from config import (
 )
 
 
-class AmiBrokerController:
+class AmibrokerController:
 
     # ==========================================================
     # INIT

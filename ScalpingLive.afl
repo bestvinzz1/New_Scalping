@@ -1,6 +1,34 @@
 _SECTION_BEGIN("Scalping Live");
 
 // ==========================================================
+// SCALPING LIVE - DYNAMIC COMPOSITE SCREENER
+// ==========================================================
+//
+// LOGIC
+// 1. Universe: 4-letter stocks, exclude X* and selected indices
+// 2. Daily candle range minimum 3%
+// 3. Dynamic filter based on Composite position:
+//      Composite < 25%       -> Stock candle >= 75%
+//      Composite 25% - <50%  -> Stock candle >= 90%
+//      Composite >= 50%      -> no candle-position restriction
+// 4. Alert when filtered stock has Close = High
+// 5. Haka/Haki = Aux2 * 100
+// 6. VWAP is intentionally NOT used as a filter for now
+//
+// NOTE:
+// Change COMPOSITE_SYMBOL below if your AmiBroker Composite
+// ticker has a different symbol.
+// ==========================================================
+
+
+// ==========================================================
+// SETTINGS
+// ==========================================================
+
+COMPOSITE_SYMBOL = "COMPOSITE";
+
+
+// ==========================================================
 // UNIVERSE FILTER
 // ==========================================================
 
@@ -23,17 +51,42 @@ Universe =
 
 
 // ==========================================================
-// DAILY DATA
+// CURRENT / LAST PRICE
 // ==========================================================
 
-ClosePrice = C;
-HighPrice  = H;
-LowPrice   = L;
-Volume     = V;
+LastPrice = C;
 
 
 // ==========================================================
-// RANGE %
+// DAILY OHLC
+// ==========================================================
+
+HighPrice = H;
+LowPrice  = L;
+Volume    = V;
+
+
+// ==========================================================
+// PREVIOUS CLOSE
+// ==========================================================
+
+PreviousClose = Ref(C, -1);
+
+
+// ==========================================================
+// TODAY %
+// ==========================================================
+
+TodayPct =
+    IIf(
+        PreviousClose > 0,
+        (LastPrice / PreviousClose - 1) * 100,
+        0
+    );
+
+
+// ==========================================================
+// CANDLE RANGE %
 // ==========================================================
 
 RangePct =
@@ -45,60 +98,129 @@ RangePct =
 
 
 // ==========================================================
-// STOCK 75%
+// MINIMUM RANGE FILTER
+// ==========================================================
+//
+// Candle must have at least 3% High-Low range.
+//
+
+RangeOK =
+    RangePct >= 3;
+
+
+// ==========================================================
+// STOCK CANDLE POSITION
+// ==========================================================
+//
+// 0%  = Low
+// 50% = middle
+// 75% = three-quarter of candle
+// 90% = near High
+// 100% = High
+//
+
+StockPositionPct =
+    IIf(
+        HighPrice > LowPrice,
+        (LastPrice - LowPrice) / (HighPrice - LowPrice) * 100,
+        0
+    );
+
+
+// ==========================================================
+// STOCK 75% / 90% LEVEL
 // ==========================================================
 
 Stock75 =
     LowPrice +
     0.75 * (HighPrice - LowPrice);
 
+Stock90 =
+    LowPrice +
+    0.90 * (HighPrice - LowPrice);
+
+Stock50 =
+    LowPrice +
+    0.50 * (HighPrice - LowPrice);
+
+ExitCondition =
+    StockPositionPct < 50;    
+
 
 // ==========================================================
-// DAILY GAIN %
+// COMPOSITE
 // ==========================================================
+//
+// Composite is taken through Foreign().
+// Foreign() synchronizes the foreign symbol's bars with
+// the current symbol's bars.
+//
+// Composite position:
+// 0%  = Composite Low
+// 100% = Composite High
+//
 
-PreviousClose = Ref(ClosePrice, -1);
+CompositeClose = Foreign(COMPOSITE_SYMBOL, "C");
+CompositeHigh  = Foreign(COMPOSITE_SYMBOL, "H");
+CompositeLow   = Foreign(COMPOSITE_SYMBOL, "L");
 
-DailyGain =
+CompositeRange =
+    CompositeHigh - CompositeLow;
+
+CompositePct =
     IIf(
-        PreviousClose > 0,
-        (ClosePrice / PreviousClose - 1) * 100,
+        CompositeRange > 0,
+        (CompositeClose - CompositeLow) / CompositeRange * 100,
         0
     );
 
 
 // ==========================================================
-// DAILY VALUE
+// DYNAMIC COMPOSITE FILTER
 // ==========================================================
 //
-// Gunakan sumber Value yang selama ini sudah menghasilkan
-// kolom "Value (Bio)" dengan benar.
+// IMPORTANT:
+// <25% has priority.
+// Therefore:
 //
-// Jika Value Anda memang berasal dari data Value harian,
-// masukkan variabel tersebut di sini.
+// Composite < 25%
+//      -> Stock >= 75%
 //
-// Contoh:
-// DailyValue = Value;
+// Composite >=25% AND <50%
+//      -> Stock >= 90%
 //
-// ==========================================================
+// Composite >=50%
+//      -> no additional candle-position restriction
+//
 
-DailyValue = Volume*Close;
-
-
-// ==========================================================
-// VWAP / AVERAGE DAILY PRICE
-// ==========================================================
-
-VWAP =
+DynamicCandleOK =
     IIf(
-        Volume > 0,
-        DailyValue / Volume,
-        0
+        CompositePct < 25,
+        StockPositionPct >= 75,
+
+        IIf(
+            CompositePct < 50,
+            StockPositionPct >= 90,
+
+            1
+        )
     );
 
 
 // ==========================================================
-// ATR
+// HAKA / HAKI
+// ==========================================================
+//
+// AUX2 contains the Haka/Haki value.
+// Multiply by 100 so the Exploration output is percentage.
+//
+
+HakaHakiPct =
+    Aux2 * 100;
+
+
+// ==========================================================
+// ATR VOLATILITY
 // ==========================================================
 
 ATR14 =
@@ -106,14 +228,14 @@ ATR14 =
 
 ATR14Pct =
     IIf(
-        ClosePrice > 0,
-        ATR14 / ClosePrice * 100,
+        LastPrice > 0,
+        ATR14 / LastPrice * 100,
         0
     );
 
 
 // ==========================================================
-// TODAY / LAST BAR
+// LAST BAR
 // ==========================================================
 
 LastBar =
@@ -121,56 +243,81 @@ LastBar =
 
 
 // ==========================================================
-// SCREEN CONDITION
+// FINAL SCREEN CONDITION
 // ==========================================================
-//
-// Stock harus berada di atas Stock 75%
-// dan di atas VWAP.
-//
-// ==========================================================
-
-VWAP_OK =
-    VWAP > 0
-    AND ClosePrice >= VWAP;
-
-Stock75_OK =
-    ClosePrice >= Stock75;
 
 ScreenCondition =
     Universe
+    AND Volume*Close > 5000000000
     AND LastBar
-    AND Stock75_OK
-    AND VWAP_OK
-    AND DailyValue>5000000000;
+    AND RangeOK
+    AND DynamicCandleOK;
+
+// ==========================================================
+// EXIT SIGNAL
+// ==========================================================
+//
+// Hanya saham yang sudah ada di State Engine
+// yang nantinya akan diproses sebagai EXIT.
+//
+// AFL hanya menyediakan data exit.
+//
+
+ExitSignal =
+    Universe
+    AND LastBar
+    AND ExitCondition;
+
+
+// ==========================================================
+// CLOSE = HIGH ALERT
+// ==========================================================
+//
+// This is NOT an independent universe filter.
+// It identifies stocks that already passed the screener
+// and currently have Close = High.
+//
+
+CloseHigh =
+    LastPrice == HighPrice;
+
+Alert =
+    ScreenCondition
+    AND CloseHigh;
 
 
 // ==========================================================
 // EXPLORATION
 // ==========================================================
 
-Filter = ScreenCondition;
+Filter = ScreenCondition OR ExitSignal;
 
 
 // ==========================================================
-// COLUMNS
+// OUTPUT
 // ==========================================================
-
 
 AddColumn(
-    ClosePrice,
-    "Close",
+    LastPrice,
+    "Last Price",
     1.2
 );
 
 AddColumn(
-    HighPrice,
-    "High",
+    TodayPct,
+    "Today %",
     1.2
 );
 
 AddColumn(
-    LowPrice,
-    "Low",
+    ATR14Pct,
+    "Volatility ATR %",
+    1.2
+);
+
+AddColumn(
+    HakaHakiPct,
+    "Haka/Haki %",
     1.2
 );
 
@@ -181,68 +328,84 @@ AddColumn(
 );
 
 AddColumn(
+    StockPositionPct,
+    "Stock Position %",
+    1.2
+);
+
+AddColumn(
+    CompositePct,
+    "Composite %",
+    1.2
+);
+
+AddColumn(
     Stock75,
     "Stock 75%",
     1.2
 );
 
 AddColumn(
-    DailyGain,
-    "Daily Gain %",
+    Stock90,
+    "Stock 90%",
     1.2
 );
 
 AddColumn(
-    VWAP,
-    "VWAP",
+    Stock50,
+    "Stock 50%",
     1.2
 );
 
 AddColumn(
-    ATR14,
-    "ATR14",
-    1.2
-);
-
-AddColumn(
-    ATR14Pct,
-    "ATR14 %",
-    1.2
-);
-
-AddColumn(
-    DailyValue / 1000000000,
-    "Value (Bio)",
+    Volume*Close,
+    "Value",
     1.2
 );
 
 AddColumn(
     IIf(
-        VWAP > 0,
+        ExitSignal,
         1,
         0
     ),
-    "VWAP OK?",
+    "EXIT",
+    1.0
+);
+
+
+AddColumn(
+    IIf(
+        Alert,
+        1,
+        0
+    ),
+    "ALERT Close=High",
+    1.0
+);
+
+
+// ==========================================================
+// DIAGNOSTIC COLUMNS
+// ==========================================================
+
+AddColumn(
+    IIf(
+        RangeOK,
+        1,
+        0
+    ),
+    "Range >=3%?",
     1.0
 );
 
 AddColumn(
     IIf(
-        ClosePrice >= Stock75,
+        DynamicCandleOK,
         1,
         0
     ),
-    "C > Stock75?",
-    1.0
-);
-
-AddColumn(
-    IIf(
-        ClosePrice >= VWAP,
-        1,
-        0
-    ),
-    "VWAP OK?",
+    "Dynamic OK?",
     1.0
 );
 
@@ -254,14 +417,28 @@ AddColumn(
 Title =
     EncodeColor(colorWhite)
     + Name()
-    + " | Close: "
-    + NumToStr(ClosePrice, 1.2)
-    + " | Stock75: "
-    + NumToStr(Stock75, 1.2)
-    + " | VWAP: "
-    + NumToStr(VWAP, 1.2)
-    + " | Gain: "
-    + NumToStr(DailyGain, 1.2)
+    + " | Last: "
+    + NumToStr(LastPrice, 1.2)
+    + " | Today: "
+    + NumToStr(TodayPct, 1.2)
+    + "% | Range: "
+    + NumToStr(RangePct, 1.2)
+    + "% | Stock: "
+    + NumToStr(StockPositionPct, 1.2)
+    + "% | Composite: "
+    + NumToStr(CompositePct, 1.2)
+    + "% | Haka/Haki: "
+    + NumToStr(HakaHakiPct, 1.2)
     + "%";
+
+
+// ==========================================================
+// ALERT
+// ==========================================================
+//
+// AmiBroker exploration flag.
+// Telegram integration will consume the resulting alert
+// data from Python later.
+//
 
 _SECTION_END();

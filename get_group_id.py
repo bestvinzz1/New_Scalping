@@ -1,5 +1,5 @@
 from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-from telegram_alert import TelegramAlert
+from integrations.telegram.alert import TelegramAlert
 
 
 telegram = TelegramAlert(
