@@ -360,20 +360,27 @@ class TelegramAlert:
         if not rows:
             return ""
 
+        # ------------------------------------------------------
+        # HEADER
+        # ------------------------------------------------------
+
         header = (
-            "NEW  TICKER    PRICE      TODAY     "
-            "RANGE     STOCK     COMP      HAKA/HAKI"
+            "TICK   ENTRY    TODAY     RANGE    STOCK    COMP"
         )
 
         separator = (
-            "---- --------- ---------- --------- "
-            "--------- --------- --------- ----------"
+            "----------------------------------------------"
         )
 
         lines = [
             header,
             separator
         ]
+
+
+        # ------------------------------------------------------
+        # ROWS
+        # ------------------------------------------------------
 
         for row in rows:
 
@@ -384,39 +391,31 @@ class TelegramAlert:
                 )
             ).strip().upper()
 
+
             # --------------------------------------------------
-            # NEW FLAG
+            # ENTRY PRICE
+            # --------------------------------------------------
+            #
+            # IMPORTANT:
+            # Gunakan _entry_price dari State Engine.
+            #
+            # Jangan gunakan Last Price / Close.
+            #
             # --------------------------------------------------
 
-            is_new = (
+            entry_price = TelegramAlert._number(
                 row.get(
-                    "_event"
-                )
-                in (
-                    "NEW IN",
-                    "RE-ENTRY"
-                )
-            )
-
-            marker = (
-                "🟢"
-                if is_new
-                else "  "
-            )
-
-            # --------------------------------------------------
-            # CURRENT AFL DATA
-            # --------------------------------------------------
-
-            price = TelegramAlert._number(
-                row.get(
-                    "Last Price",
+                    "_entry_price",
                     row.get(
-                        "Close",
-                        0
+                        "Last Price",
+                        row.get(
+                            "Close",
+                            0
+                        )
                     )
                 )
             )
+
 
             today = TelegramAlert._number(
                 row.get(
@@ -425,12 +424,14 @@ class TelegramAlert:
                 )
             )
 
+
             range_pct = TelegramAlert._number(
                 row.get(
                     "Range %",
                     0
                 )
             )
+
 
             stock_position = TelegramAlert._number(
                 row.get(
@@ -439,6 +440,7 @@ class TelegramAlert:
                 )
             )
 
+
             composite = TelegramAlert._number(
                 row.get(
                     "Composite %",
@@ -446,29 +448,51 @@ class TelegramAlert:
                 )
             )
 
-            haka_haki = TelegramAlert._number(
-                row.get(
-                    "Haka/Haki %",
-                    0
-                )
-            )
+
+
 
             # --------------------------------------------------
-            # TICKER
+            # LIMIT TICKER
             # --------------------------------------------------
 
             ticker = ticker[:6]
 
-            lines.append(
-                f"{marker:<4}"
-                f"{ticker:<7} "
-                f"{price:>10,.2f} "
-                f"{today:>+8.2f}% "
-                f"{range_pct:>8.2f}% "
-                f"{stock_position:>8.2f}% "
-                f"{composite:>8.2f}% "
-                f"{haka_haki:>+9.2f}%"
+
+            # --------------------------------------------------
+            # NEW MARKER
+            # --------------------------------------------------
+
+            event = str(
+                row.get(
+                    "_event",
+                    ""
+                )
+            ).upper()
+
+            marker = (
+                "🟢"
+                if event in (
+                    "NEW IN",
+                    "RE-ENTRY"
+                )
+                else "  "
             )
+
+
+            # --------------------------------------------------
+            # TABLE ROW
+            # --------------------------------------------------
+
+            lines.append(
+                f"{ticker:<6} "
+                f"{entry_price:>8,.2f} "
+                f"{today:>+7.2f}% "
+                f"{range_pct:>7.2f}% "
+                f"{stock_position:>7.2f}% "
+                f"{composite:>7.2f}% "
+                f"{marker:<2} "
+            )
+
 
         return (
             "<pre>"
@@ -639,13 +663,13 @@ class TelegramAlert:
         # ------------------------------------------------------
 
         header = (
-            "NEW  TICKER    PRICE      TODAY     "
-            "RANGE     STOCK     COMP      HAKA/HAKI"
+            "TICKER    PRICE      TODAY     "
+            "RANGE     STOCK     COMP"
         )
 
         separator = (
-            "---- --------- ---------- --------- "
-            "--------- --------- --------- ----------"
+            "------------------------------ "
+            "-------------------------------------"
         )
 
         lines = [
@@ -660,12 +684,12 @@ class TelegramAlert:
                 ""
             )
 
-            price = self._number(
+            entry_price = self._number(
                 row.get(
-                    "Last Price",
+                    "_entry_price",
                     row.get(
-                        "Close",
-                        0
+                        "Last Price",
+                        (row.get("Close", 0))
                     )
                 )
             )
@@ -698,12 +722,6 @@ class TelegramAlert:
                 )
             )
 
-            haka_haki = self._number(
-                row.get(
-                    "Haka/Haki %",
-                    0
-                )
-            )
 
             marker = (
                 "🟢"
@@ -712,14 +730,13 @@ class TelegramAlert:
             )
 
             lines.append(
-                f"{marker:<2} "
                 f"{ticker:<9} "
-                f"{price:>10,.2f} "
+                f"{entry_price:>10,.2f} "
                 f"{today:>+8.2f}% "
                 f"{range_pct:>8.2f}% "
                 f"{stock_position:>8.2f}% "
                 f"{composite:>8.2f}% "
-                f"{haka_haki:>+9.2f}%"
+                f"{marker:<2} "
             )
 
         # ------------------------------------------------------
@@ -923,13 +940,6 @@ class TelegramAlert:
                 )
             )
 
-            haka_haki = self._number(
-                row.get(
-                    "Haka/Haki %",
-                    0
-                )
-            )
-
             range_pct = self._number(
                 row.get(
                     "Range %",
@@ -986,7 +996,7 @@ class TelegramAlert:
                 "Ticker":
                     ticker,
 
-                "Last Price":
+                "entry_price":
                     close,
 
                 "Today %":
@@ -994,9 +1004,6 @@ class TelegramAlert:
 
                 "ATR":
                     atr,
-
-                "Haka/Haki":
-                    haka_haki,
 
                 "Range":
                     range_pct,
@@ -1030,9 +1037,9 @@ class TelegramAlert:
                 f"<b>{alert['Ticker']}</b>\n"
 
                 f"Price       : "
-                f"{alert['Last Price']:,.2f}\n"
+                f"{alert['entry_price']:,.2f}\n"
 
-                f"Today       : "
+                f"Today %       : "
                 f"{alert['Today %']:+.2f}%\n"
 
                 f"Range       : "
@@ -1043,9 +1050,6 @@ class TelegramAlert:
 
                 f"Composite   : "
                 f"{alert['Composite']:.2f}%\n"
-
-                f"Haka/Haki   : "
-                f"{alert['Haka/Haki']:+.2f}%\n"
 
                 f"ATR         : "
                 f"{alert['ATR']:.2f}%"

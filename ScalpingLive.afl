@@ -45,7 +45,8 @@ ExcludeIndex =
     AND Ticker != "LQ45";
 
 Universe =
-    IsFourLetter
+    Close > 50
+    And IsFourLetter
     AND ExcludeX
     AND ExcludeIndex;
 
@@ -105,7 +106,7 @@ RangePct =
 //
 
 RangeOK =
-    RangePct >= 3;
+    RangePct >= 4;
 
 
 // ==========================================================
@@ -142,6 +143,8 @@ Stock90 =
 Stock50 =
     LowPrice +
     0.50 * (HighPrice - LowPrice);
+    
+
 
 ExitCondition =
     StockPositionPct < 50;    
@@ -160,9 +163,9 @@ ExitCondition =
 // 100% = Composite High
 //
 
-CompositeClose = Foreign(COMPOSITE_SYMBOL, "C");
-CompositeHigh  = Foreign(COMPOSITE_SYMBOL, "H");
-CompositeLow   = Foreign(COMPOSITE_SYMBOL, "L");
+CompositeClose = LastValue(Foreign(COMPOSITE_SYMBOL, "C"));
+CompositeHigh  = LastValue(Foreign(COMPOSITE_SYMBOL, "H"));
+CompositeLow   = LastValue(Foreign(COMPOSITE_SYMBOL, "L"));
 
 CompositeRange =
     CompositeHigh - CompositeLow;
@@ -196,14 +199,13 @@ CompositePct =
 DynamicCandleOK =
     IIf(
         CompositePct < 25,
-        StockPositionPct >= 75,
+        StockPositionPct > 75,
 
         IIf(
             CompositePct < 50,
-            StockPositionPct >= 90,
-
-            1
-        )
+            StockPositionPct > 90,
+            C==H
+        )   
     );
 
 
@@ -241,14 +243,13 @@ ATR14Pct =
 LastBar =
     BarIndex() == LastValue(BarIndex());
 
-
+  
 // ==========================================================
 // FINAL SCREEN CONDITION
 // ==========================================================
 
 ScreenCondition =
     Universe
-    AND Volume*Close > 5000000000
     AND LastBar
     AND RangeOK
     AND DynamicCandleOK;
@@ -290,7 +291,7 @@ Alert =
 // EXPLORATION
 // ==========================================================
 
-Filter = ScreenCondition OR ExitSignal;
+Filter = Universe AND LastBar;
 
 
 // ==========================================================
@@ -395,7 +396,7 @@ AddColumn(
         1,
         0
     ),
-    "Range >=3%?",
+    "Range >=4%?",
     1.0
 );
 
@@ -409,6 +410,10 @@ AddColumn(
     1.0
 );
 
+AddColumn( LastPrice, "DEBUG Last Price", 1.2 );
+AddColumn( HighPrice, "DEBUG Daily High", 1.2 );
+AddColumn( LowPrice, "DEBUG Daily Low", 1.2 );
+AddColumn( PreviousClose, "DEBUG Prev Close", 1.2 );
 
 // ==========================================================
 // TITLE

@@ -2,6 +2,8 @@
 # STATE ENGINE
 # ============================================================
 
+from datetime import datetime
+
 
 class StateEngine:
 
@@ -11,7 +13,7 @@ class StateEngine:
 
     def __init__(self):
 
-        # Saham yang sedang aktif di Current List
+        # Saham yang sedang aktif
         self.previous_map = {}
 
         # Saham yang pernah masuk sebelumnya
@@ -56,25 +58,45 @@ class StateEngine:
         row
     ):
 
+        # Support format AFL lama / baru
+        value = row.get(
+            "Value (Bio)",
+            row.get(
+                "Value",
+                0
+            )
+        )
+
+        return self._number(
+            value
+        )
+
+
+    # ========================================================
+    # PRICE
+    # ========================================================
+
+    def _price(
+        self,
+        row
+    ):
+
+        # AFL sekarang menggunakan Last Price
+        # tetapi tetap support Close jika diperlukan.
+
         return self._number(
             row.get(
-                "Value (Bio)",
-                0
+                "Last Price",
+                row.get(
+                    "Close",
+                    0
+                )
             )
         )
 
 
     # ========================================================
     # EXIT FLAG
-    # ========================================================
-    #
-    # EXIT berasal langsung dari AFL.
-    #
-    # EXIT = 1
-    # -> Stock Position < 50%
-    #
-    # Python TIDAK menghitung ulang exit level.
-    #
     # ========================================================
 
     def _is_exit(
@@ -93,36 +115,6 @@ class StateEngine:
 
 
     # ========================================================
-    # ENTRY
-    # ========================================================
-    #
-    # Row yang sampai ke Python sudah melewati Filter AFL.
-    #
-    # Karena AFL sekarang menggunakan:
-    #
-    # ScreenCondition OR ExitSignal
-    #
-    # maka kita harus membedakan:
-    #
-    # EXIT = 1
-    #     -> jalur EXIT
-    #
-    # EXIT = 0
-    #     -> jalur ENTRY / ACTIVE
-    #
-    # ========================================================
-
-    def _is_entry(
-        self,
-        row
-    ):
-
-        return not self._is_exit(
-            row
-        )
-
-
-    # ========================================================
     # SORT
     # ========================================================
 
@@ -131,7 +123,9 @@ class StateEngine:
         rows
     ):
 
-        rows = list(rows)
+        rows = list(
+            rows
+        )
 
         rows.sort(
             key=self._value,
@@ -139,6 +133,63 @@ class StateEngine:
         )
 
         return rows
+
+
+    # ========================================================
+    # CREATE ENTRY DATA
+    # ========================================================
+
+    def _create_entry_data(self, row):
+    # Ambil harga terbaru pada saat NEW IN / RE-ENTRY
+        entry_price = self._price(row)
+
+        entry_time = (
+            datetime.now()
+            .astimezone()
+            .isoformat(timespec="seconds")
+        )
+
+        return {
+            "_entry_price": entry_price,
+            "_entry_time": entry_time,
+        }
+
+
+    # ========================================================
+    # KEEP ENTRY DATA
+    # ========================================================
+
+    def _keep_entry_data(
+        self,
+        current_row,
+        previous_row
+    ):
+
+        # ----------------------------------------------------
+        # Entry Price
+        # ----------------------------------------------------
+
+        current_row[
+            "_entry_price"
+        ] = previous_row.get(
+            "_entry_price",
+            self._price(
+                previous_row
+            )
+        )
+
+        # ----------------------------------------------------
+        # Entry Time
+        # ----------------------------------------------------
+
+        current_row[
+            "_entry_time"
+        ] = previous_row.get(
+            "_entry_time",
+            ""
+        )
+
+        return current_row
 
 
     # ========================================================
@@ -150,18 +201,18 @@ class StateEngine:
         rows
     ):
 
-        # ----------------------------------------------------
+        # ====================================================
         # SORT BY VALUE
-        # ----------------------------------------------------
+        # ====================================================
 
         rows = self._sort_rows(
             rows
         )
 
 
-        # ----------------------------------------------------
-        # MAP CURRENT AFL RESULT
-        # ----------------------------------------------------
+        # ====================================================
+        # BUILD CURRENT MAP
+        # ====================================================
 
         current_map = {}
 
@@ -184,9 +235,9 @@ class StateEngine:
             ] = row
 
 
-        # ----------------------------------------------------
+        # ====================================================
         # RESULT
-        # ----------------------------------------------------
+        # ====================================================
 
         current_rows = []
 
@@ -211,57 +262,76 @@ class StateEngine:
 
 
             # ------------------------------------------------
-            # STOCK MASIH ADA DI HASIL AFL
+            # STOCK TIDAK ADA DI HASIL AFL
+            # ------------------------------------------------
+            #
+            # Jangan langsung OUT.
+            #
+            # EXIT tetap mengikuti EXIT=1 dari AFL.
+            #
             # ------------------------------------------------
 
-            if current_row is not None:
+            if current_row is None:
 
-                # --------------------------------------------
-                # EXIT
-                # --------------------------------------------
+                previous_copy = previous_row.copy()
+                previous_copy["_event"] = ""
+                current_rows.append(previous_copy)
+                continue
 
-                if self._is_exit(
-                    current_row
-                ):
 
-                    out.append(
-                        current_row
+            # ------------------------------------------------
+            # EXIT
+            # ------------------------------------------------
+
+            if self._is_exit(
+                current_row
+            ):
+
+                exit_row = (
+                    current_row.copy()
+                )
+
+                # Pertahankan informasi entry
+                exit_row = (
+                    self._keep_entry_data(
+                        exit_row,
+                        previous_row
                     )
+                )
 
-                    continue
+                exit_row[
+                    "_event"
+                ] = "OUT"
 
-
-                # --------------------------------------------
-                # MASIH ACTIVE
-                # --------------------------------------------
-
-                current_rows.append(
-                    current_row
+                out.append(
+                    exit_row
                 )
 
                 continue
 
 
             # ------------------------------------------------
-            # STOCK TIDAK ADA DI HASIL AFL
-            # ------------------------------------------------
-            #
-            # JANGAN langsung OUT.
-            #
-            # Karena row bisa hilang dari Exploration karena
-            # filter AFL berubah.
-            #
-            # Exit hanya berdasarkan EXIT=1.
-            #
+            # MASIH ACTIVE
             # ------------------------------------------------
 
+            current_row = (
+                self._keep_entry_data(
+                    current_row,
+                    previous_row
+                )
+            )
+
+            current_row[
+                "_event"
+            ] = ""
+
             current_rows.append(
-                previous_row
+                current_row
             )
 
 
         # ====================================================
-        # 2. CHECK NEW STOCKS
+        # 2. CHECK NEW / RE-ENTRY
         # ====================================================
 
         for ticker, row in current_map.items():
@@ -279,8 +349,8 @@ class StateEngine:
             # EXIT ROW
             # ------------------------------------------------
             #
-            # Kalau saham belum pernah masuk Current List,
-            # EXIT=1 tidak boleh dianggap sebagai OUT.
+            # Saham yang belum pernah aktif tidak boleh
+            # dianggap OUT.
             #
             # ------------------------------------------------
 
@@ -292,13 +362,34 @@ class StateEngine:
 
 
             # ------------------------------------------------
+            # ENTRY DATA BARU
+            # ------------------------------------------------
+
+            row = row.copy()
+
+            entry_data = (
+                self._create_entry_data(
+                    row
+                )
+            )
+
+            row.update(
+                entry_data
+            )
+
+
+            # ------------------------------------------------
             # NEW IN
             # ------------------------------------------------
 
             if ticker not in self.seen_tickers:
 
+                row[
+                    "_event"
+                ] = "NEW IN"
+
                 new_in.append(
-                    row
+                    row.copy()
                 )
 
 
@@ -307,9 +398,18 @@ class StateEngine:
             # ------------------------------------------------
 
             else:
+                entry_data = self._create_entry_data(
+                    row
+                )
+                row.update(
+                    entry_data
+                )
+                row[
+                    "_event"
+                ] = "RE-ENTRY"
 
                 re_entry.append(
-                    row
+                    row.copy()
                 )
 
 
@@ -362,7 +462,7 @@ class StateEngine:
 
             new_previous_map[
                 ticker
-            ] = row
+            ] = row.copy()
 
 
         self.previous_map = (
@@ -374,8 +474,10 @@ class StateEngine:
         # 5. SORT CURRENT
         # ====================================================
 
-        current_rows = self._sort_rows(
-            current_rows
+        current_rows = (
+            self._sort_rows(
+                current_rows
+            )
         )
 
 
@@ -388,7 +490,9 @@ class StateEngine:
             start=1
         ):
 
-            row["_rank"] = index
+            row[
+                "_rank"
+            ] = index
 
 
         # ====================================================
@@ -423,7 +527,9 @@ class StateEngine:
                 )
             ).strip().upper()
 
-            row["_rank"] = rank_map.get(
+            row[
+                "_rank"
+            ] = rank_map.get(
                 ticker,
                 "-"
             )
@@ -438,7 +544,9 @@ class StateEngine:
                 )
             ).strip().upper()
 
-            row["_rank"] = rank_map.get(
+            row[
+                "_rank"
+            ] = rank_map.get(
                 ticker,
                 "-"
             )
@@ -450,24 +558,35 @@ class StateEngine:
 
         for row in out:
 
-            row["_rank"] = "-"
+            ticker = str(
+                row.get(
+                    "Ticker",
+                    ""
+                )
+            ).strip().upper()
+
+            previous_row = (
+                self.previous_map.get(
+                    ticker,
+                    {}
+                )
+            )
+
+            row[
+                "_rank"
+            ] = previous_row.get(
+                "_rank",
+                "-"
+            )
 
 
         # ====================================================
-        # 9. RETURN EVENTS
+        # RETURN
         # ====================================================
 
         return {
-
-            "current":
-                current_rows,
-
-            "new_in":
-                new_in,
-
-            "re_entry":
-                re_entry,
-
-            "out":
-                out
+            "current": current_rows,
+            "new_in": new_in,
+            "re_entry": re_entry,
+            "out": out
         }

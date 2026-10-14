@@ -30,6 +30,7 @@ from core.database import (
     save_events
 )
 
+from services.screening_service import ScreeningService
 
 # ============================================================
 # SETTINGS
@@ -48,13 +49,16 @@ def get_value(
 
     try:
 
-        return float(
-            str(
-                row.get(
-                    "Value (Bio)",
-                    0
-                )
+        value = row.get(
+            "Value",
+            row.get(
+                "Value (Bio)",
+                0
             )
+        )
+
+        return float(
+            str(value)
             .replace(
                 ",",
                 ""
@@ -65,7 +69,6 @@ def get_value(
     except Exception:
 
         return 0.0
-
 
 # ============================================================
 # FORMAT VALUE
@@ -78,9 +81,10 @@ def format_value(
     value = get_value(
         row
     )
-
+    value_bio = value / 1_000_000_000
+    
     return (
-        f"Rp {value:,.2f} Bio"
+        f"Rp {value_bio:,.2f} Bio"
     )
 
 
@@ -117,6 +121,71 @@ def get_number(
 
         return default
 
+# ============================================================
+# PRICE
+# ============================================================
+
+def get_price(
+    row
+):
+
+    # --------------------------------------------------------
+    # PRIORITAS 1: Last Price
+    # --------------------------------------------------------
+
+    try:
+
+        value = row.get(
+            "Last Price",
+            ""
+        )
+
+        if value is not None:
+
+            text = str(
+                value
+            ).strip()
+
+            if text != "":
+
+                return float(
+                    text
+                    .replace(",", "")
+                )
+
+    except Exception:
+
+        pass
+
+    # --------------------------------------------------------
+    # PRIORITAS 2: Close
+    # --------------------------------------------------------
+
+    try:
+
+        value = row.get(
+            "Close",
+            ""
+        )
+
+        if value is not None:
+
+            text = str(
+                value
+            ).strip()
+
+            if text != "":
+
+                return float(
+                    text
+                    .replace(",", "")
+                )
+
+    except Exception:
+
+        pass
+
+    return 0.0
 
 # ============================================================
 # DATE PARSER
@@ -357,7 +426,6 @@ def filter_today(
             raw_date
         )
 
-
         # ----------------------------------------------------
         # DEBUG
         # ----------------------------------------------------
@@ -401,6 +469,101 @@ def filter_today(
 
 
     return today_rows
+
+# ============================================================
+# TIME + VALUE FILTER
+# ============================================================
+
+def filter_time_value(rows):
+
+    now = datetime.now().astimezone()
+
+    current_time = (
+        now.hour * 10000
+        + now.minute * 100
+        + now.second
+    )
+
+    filtered_rows = []
+
+    for row in rows:
+
+        # ----------------------------------------------------
+        # EXIT SELALU DITERUSKAN
+        # ----------------------------------------------------
+
+        try:
+            exit_flag = float(
+                str(
+                    row.get(
+                        "EXIT",
+                        0
+                    )
+                ).replace(",", "")
+            )
+        except Exception:
+            exit_flag = 0
+
+        if exit_flag == 1:
+
+            filtered_rows.append(
+                row
+            )
+
+            continue
+
+        # ----------------------------------------------------
+        # VALUE
+        # ----------------------------------------------------
+
+        try:
+            value = float(
+                str(
+                    row.get(
+                        "Value",
+                        0
+                    )
+                ).replace(",", "")
+            )
+        except Exception:
+            value = 0
+
+        # ----------------------------------------------------
+        # MORNING
+        # 09:00 - 12:59
+        # Value > 1 Bio
+        # ----------------------------------------------------
+
+        if (
+            current_time >= 90000
+            and current_time < 130000
+        ):
+
+            if value > 2_500_000_000:
+
+                filtered_rows.append(
+                    row
+                )
+
+        # ----------------------------------------------------
+        # AFTERNOON
+        # 13:00 - 16:00
+        # Value > 5 Bio
+        # ----------------------------------------------------
+
+        elif (
+            current_time >= 130000
+            and current_time <= 160000
+        ):
+
+            if value > 5_000_000_000:
+
+                filtered_rows.append(
+                    row
+                )
+
+    return filtered_rows
+
 
 
 # ============================================================
@@ -463,14 +626,7 @@ def print_current(
 
         daily_gain = get_number(
             row,
-            "Daily Gain %",
-            0
-        )
-
-
-        vwap = get_number(
-            row,
-            "VWAP",
+            "Today %",
             0
         )
 
@@ -480,7 +636,6 @@ def print_current(
             f"{ticker:<6} "
             f"Close={close:<10} "
             f"Gain={daily_gain:+7.2f}% "
-            f"VWAP={vwap:<10.2f} "
             f"Value={value}"
         )
 
@@ -579,19 +734,11 @@ def print_events(
             )
 
 
-            vwap = get_number(
-                row,
-                "VWAP",
-                0
-            )
-
-
             print(
                 f"    RE-ENTRY  "
                 f"{ticker:<6} "
                 f"Rank=#{rank:<3} "
                 f"Gain={daily_gain:+.2f}% "
-                f"VWAP={vwap:.2f} "
                 f"Value={format_value(row)}"
             )
 
@@ -696,6 +843,7 @@ def main():
     state = (
         StateEngine()
     )
+    screening = ScreeningService()
 
 
     scan_number = 0
@@ -795,14 +943,17 @@ def main():
             rows = (
                 controller.scan()
             )
-
-
             # =================================================
             # FINAL TODAY FILTER
             # =================================================
 
             today_rows = filter_today(
                 rows
+            )
+
+            filtered_rows, close_high_rows = screening.process(
+                today_rows,
+                active_tickers=state.previous_map.keys()
             )
 
 
@@ -815,20 +966,42 @@ def main():
                 f"Today rows    : {len(today_rows)}"
             )
 
+            print(
+                f"Value filtered  : {len(filtered_rows)}"
+            )
+
             print()
             print("TODAY ROWS DEBUG")
 
-            for row in today_rows:
+            for row in filtered_rows:
+
+                close = get_price(row)
 
                 print(
                     row.get("Ticker", ""),
-                    "| Close =", row.get("Close", ""),
+                    "| Close =", f"{close:,.2f}",
+                    "| Value =", format_value(row),
                     "| Stock75 =", row.get("Stock 75%", ""),
-                    "| Stock75_alt =", row.get("Stock75%", ""),
                     "| ALERT =", row.get("ALERT Close=High", "")
                 )
 
-            
+            current_time = datetime.now().astimezone()
+
+            if (
+                current_time.hour * 10000
+                + current_time.minute * 100
+                + current_time.second
+            ) < 130000:
+
+                print(
+                    "Value rule      : > Rp1 Bio"
+                )
+
+            else:
+
+                print(
+                    "Value rule      : > Rp5 Bio"
+                )
 
 
             # =================================================
@@ -837,10 +1010,10 @@ def main():
 
             events = (
                 state.update(
-                    today_rows
+                    filtered_rows
                 )
             )
-
+            
 
             # =================================================
             # CURRENT
@@ -900,7 +1073,7 @@ def main():
             # -------------------------------------------------
 
             telegram.send_close_high_alerts(
-                events["current"]
+                close_high_rows
             )
 
 
