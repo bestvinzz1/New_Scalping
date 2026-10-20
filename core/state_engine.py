@@ -252,82 +252,56 @@ class StateEngine:
         # 1. CHECK EXISTING ACTIVE STOCKS
         # ====================================================
 
+        
         for ticker, previous_row in list(
             self.previous_map.items()
         ):
 
-            current_row = current_map.get(
-                ticker
-            )
+            current_row = current_map.get(ticker)
 
-
-            # ------------------------------------------------
-            # STOCK TIDAK ADA DI HASIL AFL
-            # ------------------------------------------------
-            #
-            # Jangan langsung OUT.
-            #
-            # EXIT tetap mengikuti EXIT=1 dari AFL.
-            #
-            # ------------------------------------------------
-
+            # Saham tidak ada di hasil AFL.
+            # Belum dianggap OUT.
             if current_row is None:
-
                 previous_copy = previous_row.copy()
                 previous_copy["_event"] = ""
                 current_rows.append(previous_copy)
                 continue
 
+            # Periksa sinyal EXIT dari AFL.
+            if self._is_exit(current_row):
 
-            # ------------------------------------------------
-            # EXIT
-            # ------------------------------------------------
+                exit_row = current_row.copy()
 
-            if self._is_exit(
-                current_row
-            ):
-
-                exit_row = (
-                    current_row.copy()
-                )
-
-                # Pertahankan informasi entry
-                exit_row = (
-                    self._keep_entry_data(
-                        exit_row,
-                        previous_row
-                    )
-                )
-
-                exit_row[
-                    "_event"
-                ] = "OUT"
-
-                out.append(
-                    exit_row
-                )
-
-                continue
-
-
-            # ------------------------------------------------
-            # MASIH ACTIVE
-            # ------------------------------------------------
-
-            current_row = (
-                self._keep_entry_data(
-                    current_row,
+                # Pertahankan harga entry sebelumnya.
+                exit_row = self._keep_entry_data(
+                    exit_row,
                     previous_row
                 )
+
+                # Simpan harga terbaru saat OUT.
+                exit_row["_event_price"] = self._price(
+                    current_row
+                )
+
+                # Tandai event OUT.
+                exit_row["_event"] = "OUT"
+                exit_row["_exit_reason"] = "EXIT=1"
+
+                # Masukkan ke daftar event OUT.
+                out.append(exit_row)
+
+                # Jangan masukkan kembali ke daftar aktif.
+                continue
+
+            # Jika EXIT tidak aktif, saham tetap aktif.
+            current_row = self._keep_entry_data(
+                current_row,
+                previous_row
             )
 
-            current_row[
-                "_event"
-            ] = ""
+            current_row["_event"] = ""
+            current_rows.append(current_row)
 
-            current_rows.append(
-                current_row
-            )
 
 
         # ====================================================
@@ -367,16 +341,14 @@ class StateEngine:
 
             row = row.copy()
 
-            entry_data = (
-                self._create_entry_data(
+            entry_data =self._create_entry_data(
                     row
-                )
             )
 
             row.update(
                 entry_data
             )
-
+            row["_event_price"] = self._price(row)
 
             # ------------------------------------------------
             # NEW IN

@@ -138,8 +138,104 @@ def initialize_database():
         ON signal_performance(target_seconds)
     """)
 
+    
+    # --------------------------------------------------------
+    # SCALPING STATE CACHE
+    # --------------------------------------------------------
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS scalping_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            state_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+
     connection.commit()
     connection.close()
+
+
+    
+# ============================================================
+# SAVE / LOAD SCALPING STATE
+# ============================================================
+
+def save_scalping_state(previous_map, seen_tickers):
+    import json
+
+    state_data = {
+        "previous_map": previous_map,
+        "seen_tickers": sorted(seen_tickers),
+    }
+
+    state_json = json.dumps(
+        state_data,
+        ensure_ascii=False,
+        default=str
+    )
+
+    updated_at = datetime.now().astimezone().isoformat(
+        timespec="seconds"
+    )
+
+    connection = get_connection()
+
+    try:
+        connection.execute("""
+            INSERT INTO scalping_state (
+                id, state_json, updated_at
+            )
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                state_json = excluded.state_json,
+                updated_at = excluded.updated_at
+        """, (state_json, updated_at))
+
+        connection.commit()
+
+    finally:
+        connection.close()
+
+
+def load_scalping_state():
+    import json
+
+    connection = get_connection()
+
+    try:
+        row = connection.execute("""
+            SELECT state_json
+            FROM scalping_state
+            WHERE id = 1
+        """).fetchone()
+
+    finally:
+        connection.close()
+
+    if not row:
+        return {}, set()
+
+    try:
+        state_data = json.loads(row[0])
+
+        previous_map = state_data.get(
+            "previous_map", {}
+        )
+
+        seen_tickers = set(
+            state_data.get("seen_tickers", [])
+        )
+
+        return previous_map, seen_tickers
+
+    except (json.JSONDecodeError, TypeError, AttributeError):
+        print(
+            "WARNING: Cache Scalping State tidak dapat dibaca. "
+            "State dimulai dari kosong."
+        )
+        return {}, set()
+
 
 
 # ============================================================

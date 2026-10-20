@@ -27,7 +27,9 @@ from core.state_engine import (
 
 from core.database import (
     initialize_database,
-    save_events
+    save_events,
+    save_scalping_state,
+    load_scalping_state
 )
 
 from services.screening_service import ScreeningService
@@ -36,7 +38,7 @@ from services.screening_service import ScreeningService
 # SETTINGS
 # ============================================================
 
-SCAN_INTERVAL_SECONDS = 5
+SCAN_INTERVAL_SECONDS = 12
 
 
 # ============================================================
@@ -840,11 +842,27 @@ def main():
     # STATE
     # ========================================================
 
-    state = (
-        StateEngine()
-    )
-    screening = ScreeningService()
+    
+    # ========================================================
+    # STATE ENGINE + RESTORE CACHE
+    # ========================================================
 
+    state = StateEngine()
+
+    saved_previous_map, saved_seen_tickers = (
+        load_scalping_state()
+    )
+
+    state.previous_map = saved_previous_map
+    state.seen_tickers = saved_seen_tickers
+
+    print(
+        "Cache restored | "
+        f"Active tickers: {len(state.previous_map)} | "
+        f"Previously seen: {len(state.seen_tickers)}"
+    )
+
+    screening = ScreeningService()
 
     scan_number = 0
 
@@ -1008,11 +1026,15 @@ def main():
             # STATE ENGINE
             # =================================================
 
-            events = (
-                state.update(
-                    filtered_rows
-                )
+            
+            events = state.update(filtered_rows)
+
+            # Simpan kondisi terbaru untuk pemulihan saat restart.
+            save_scalping_state(
+                state.previous_map,
+                state.seen_tickers
             )
+
             
 
             # =================================================

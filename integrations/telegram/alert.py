@@ -403,18 +403,30 @@ class TelegramAlert:
             #
             # --------------------------------------------------
 
-            entry_price = TelegramAlert._number(
-                row.get(
+            
+            event = str(
+                row.get("_event", "")
+            ).strip().upper()
+
+            if event in ("OUT", "RE-ENTRY"):
+                display_price = row.get(
+                    "_event_price",
+                    row.get(
+                        "Last Price",
+                        row.get("Close", 0)
+                    )
+                )
+            else:
+                display_price = row.get(
                     "_entry_price",
                     row.get(
                         "Last Price",
-                        row.get(
-                            "Close",
-                            0
-                        )
+                        row.get("Close", 0)
                     )
                 )
-            )
+
+            entry_price = TelegramAlert._number(display_price)
+
 
 
             today = TelegramAlert._number(
