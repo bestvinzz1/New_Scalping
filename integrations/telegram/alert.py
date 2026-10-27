@@ -47,6 +47,17 @@ class TelegramAlert:
         )
 
     # ==========================================================
+    # RESET
+    # ==========================================================
+
+    def reset(self):
+        """
+        Reset state alert Telegram untuk sesi pasar baru / pasar tutup.
+        """
+        self.last_filter_tickers = ()
+        self.sent_alerts.clear()
+
+    # ==========================================================
     # SEND MESSAGE
     # ==========================================================
 
@@ -537,9 +548,17 @@ class TelegramAlert:
             )
         )
 
+        reasons = sorted({
+            str(row.get("_exit_reason", "")).strip()
+            for row in rows
+            if str(row.get("_exit_reason", "")).strip()
+        })
+        reason_text = f"\nAlasan: {', '.join(reasons)}" if reasons else ""
+
         return (
             f"{title}\n"
             f"{table}"
+            f"{reason_text}"
         )
 
         # ==========================================================

@@ -19,6 +19,13 @@ class StateEngine:
         # Saham yang pernah masuk sebelumnya
         self.seen_tickers = set()
 
+    def reset(self):
+        """
+        Reset state filter scalping untuk sesi/hari baru atau saat pasar tutup.
+        """
+        self.previous_map.clear()
+        self.seen_tickers.clear()
+
 
     # ========================================================
     # NUMBER
@@ -103,6 +110,9 @@ class StateEngine:
         self,
         row
     ):
+
+        if row.get("_force_exit"):
+            return True
 
         exit_flag = self._number(
             row.get(
@@ -285,7 +295,7 @@ class StateEngine:
 
                 # Tandai event OUT.
                 exit_row["_event"] = "OUT"
-                exit_row["_exit_reason"] = "EXIT=1"
+                exit_row["_exit_reason"] = current_row.get("_exit_reason") or "EXIT=1"
 
                 # Masukkan ke daftar event OUT.
                 out.append(exit_row)

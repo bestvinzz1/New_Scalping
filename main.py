@@ -1,12 +1,14 @@
 import time
 import re
 
-from datetime import datetime
+from datetime import datetime, time as dtime
 
 
 from config import (
     TELEGRAM_BOT_TOKEN,
     TELEGRAM_CHAT_ID,
+    RESET_HOUR,
+    RESET_MINUTE,
 )
 
 
@@ -29,7 +31,13 @@ from core.database import (
     initialize_database,
     save_events,
     save_scalping_state,
-    load_scalping_state
+    load_scalping_state,
+    clear_scalping_state,
+    get_screener_history_summary,
+    export_screener_history_csv,
+    save_scan_snapshot,
+    sample_due_performance,
+    close_session_episodes,
 )
 
 from services.screening_service import ScreeningService
@@ -531,34 +539,34 @@ def filter_time_value(rows):
             value = 0
 
         # ----------------------------------------------------
-        # MORNING
-        # 09:00 - 12:59
-        # Value > 1 Bio
+        # SESI 1
+        # 09:00 - 12:00
+        # Value > 5 Bio
         # ----------------------------------------------------
 
         if (
             current_time >= 90000
-            and current_time < 130000
+            and current_time <= 120000
         ):
 
-            if value > 2_500_000_000:
+            if value > 5_000_000_000:
 
                 filtered_rows.append(
                     row
                 )
 
         # ----------------------------------------------------
-        # AFTERNOON
-        # 13:00 - 16:00
-        # Value > 5 Bio
+        # SESI 2
+        # 13:00 - 16:15
+        # Value > 10 Bio
         # ----------------------------------------------------
 
         elif (
             current_time >= 130000
-            and current_time <= 160000
+            and current_time <= 161500
         ):
 
-            if value > 5_000_000_000:
+            if value > 10_000_000_000:
 
                 filtered_rows.append(
                     row
@@ -802,7 +810,8 @@ def print_events(
                 f"{ticker:<6} "
                 f"Close={close:.2f} "
                 f"Exit={exit_level:.2f} "
-                f"Value={format_value(row)}"
+                f"Value={format_value(row)} "
+                f"Reason={row.get('_exit_reason', 'EXIT=1')}"
             )
 
 
@@ -817,6 +826,7 @@ def main():
     # ========================================================
 
     initialize_database()
+    export_screener_history_csv()
 
 
     # ========================================================
@@ -851,14 +861,16 @@ def main():
 
     saved_previous_map, saved_seen_tickers = (
         load_scalping_state()
+
     )
 
     state.previous_map = saved_previous_map
     state.seen_tickers = saved_seen_tickers
 
     print(
-        "Cache restored | "
-        f"Active tickers: {len(state.previous_map)} | "
+        f"Cache state    : Active tickers: {len(state.previous_map)} | "
+
+
         f"Previously seen: {len(state.seen_tickers)}"
     )
 
@@ -890,7 +902,15 @@ def main():
 
 
     print(
-        "Database      : data/scalping.db"
+        "Database      : core/data/scalping.db"
+    )
+
+    total, closed, wins, average_return, open_count = get_screener_history_summary()
+    win_rate = (wins or 0) / closed * 100 if closed else 0
+    print(
+        f"History       : core/data/screener_history.csv | "
+        f"Closed {closed or 0} | Win rate {win_rate:.1f}% | "
+        f"Avg return {average_return or 0:+.2f}% | Open {open_count or 0}"
     )
 
 
@@ -922,12 +942,42 @@ def main():
 
         controller.connect()
 
+        reset_time = dtime(RESET_HOUR, RESET_MINUTE, 0)
+        now_initial = datetime.now()
+        last_reset_date = now_initial.date() if now_initial.time() >= reset_time else None
+
 
         # ====================================================
         # LOOP
         # ====================================================
 
         while True:
+
+            now = datetime.now()
+            current_date = now.date()
+
+            # =================================================
+            # RESET AFTER 16.15 PM COMPUTER TIME
+            # =================================================
+            if now.time() >= reset_time and last_reset_date != current_date:
+                print()
+                print("=" * 100)
+                print(
+                    f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] "
+                    f"SCALPING FILTER RESET ({RESET_HOUR:02d}:{RESET_MINUTE:02d})"
+                )
+                print(
+                    "Reset saved scalping filter (lewat 16.15 / ganti hari) untuk sesi fresh."
+                )
+                print("=" * 100)
+
+                ended_episodes = close_session_episodes(state.previous_map, exit_time=now.astimezone())
+                if ended_episodes:
+                    print(f"Closed at session end: {ended_episodes} episodes")
+                state.reset()
+                clear_scalping_state()
+                telegram.reset()
+                last_reset_date = current_date
 
             scan_start = (
                 time.time()
@@ -961,6 +1011,7 @@ def main():
             rows = (
                 controller.scan()
             )
+            scan_observed_at = datetime.now().astimezone()
             # =================================================
             # FINAL TODAY FILTER
             # =================================================
@@ -1003,23 +1054,19 @@ def main():
                     "| ALERT =", row.get("ALERT Close=High", "")
                 )
 
-            current_time = datetime.now().astimezone()
+            current_time = now
 
-            if (
+            current_hhmmss = (
                 current_time.hour * 10000
                 + current_time.minute * 100
                 + current_time.second
-            ) < 130000:
-
-                print(
-                    "Value rule      : > Rp1 Bio"
-                )
-
+            )
+            if 90000 <= current_hhmmss <= 120000:
+                print("Value rule      : > Rp5 Bio (sesi 1)")
+            elif 130000 <= current_hhmmss <= 161500:
+                print("Value rule      : > Rp10 Bio (sesi 2)")
             else:
-
-                print(
-                    "Value rule      : > Rp5 Bio"
-                )
+                print("Value rule      : di luar sesi entry")
 
 
             # =================================================
@@ -1027,6 +1074,7 @@ def main():
             # =================================================
 
             
+            active_before = set(state.previous_map.keys())
             events = state.update(filtered_rows)
 
             # Simpan kondisi terbaru untuk pemulihan saat restart.
@@ -1061,9 +1109,29 @@ def main():
             # DATABASE
             # =================================================
 
-            save_events(
-                events
+            scan_id = save_scan_snapshot(
+                rows,
+                scan_time=scan_observed_at,
+                today_tickers={row.get("Ticker", "") for row in today_rows},
+                active_before=active_before,
+                candidate_tickers={
+                    row.get("Ticker", "") for row in filtered_rows
+                    if str(row.get("Ticker", "")).strip().upper() not in active_before
+                },
+                events=events,
             )
+
+            save_events(events, scan_id=scan_id)
+            sample_due_performance(today_rows, actual_time=scan_observed_at)
+
+            if events["new_in"] or events["re_entry"] or events["out"]:
+                total, closed, wins, average_return, open_count = get_screener_history_summary()
+                win_rate = (wins or 0) / closed * 100 if closed else 0
+                print(
+                    f"HISTORY       : {closed or 0} closed episodes | "
+                    f"Win rate {win_rate:.1f}% | "
+                    f"Avg return {average_return or 0:+.2f}% | Open {open_count or 0}"
+                )
 
 
             # =================================================

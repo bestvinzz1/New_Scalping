@@ -83,12 +83,13 @@ class ScreeningService:
             + now.second
         )
 
-        # Pertahankan aturan Value yang sekarang.
-        if 90000 <= current_time < 130000:
-            return 2_500_000_000
-
-        if 130000 <= current_time <= 160000:
+        # Sesi 1: 09:00 sampai 12:00.
+        if 90000 <= current_time <= 120000:
             return 5_000_000_000
+
+        # Sesi 2: 13:00 sampai 16:15.
+        if 130000 <= current_time <= 161500:
+            return 10_000_000_000
 
         # Di luar jam screening, jangan masukkan saham baru.
         return float("inf")
@@ -145,12 +146,21 @@ class ScreeningService:
             exit_signal = self.is_exit(row)
 
             if is_active:
-                # Saham aktif selalu diteruskan ke State Engine.
-                # Jangan membuat sinyal EXIT sendiri di Python.
+                # Saham aktif keluar dari monitor jika Value turun di bawah
+                # batas yang diminta. Baris Value kosong tidak memicu exit.
+                value_available = (
+                    row.get("Value") not in (None, "")
+                    or row.get("Value (Bio)") not in (None, "")
+                )
+                if value_available and self.value_of(row) < 5_000_000_000:
+                    row["_force_exit"] = True
+                    row["_exit_reason"] = "Value < Rp5 miliar"
+
+                # Sinyal EXIT=1 dari AFL tetap diproses oleh State Engine.
                 state_rows.append(row)
                 active_rows += 1
 
-                if exit_signal:
+                if exit_signal or row.get("_force_exit"):
                     exit_rows += 1
 
                 continue
