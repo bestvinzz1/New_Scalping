@@ -112,6 +112,7 @@ class ScreeningService:
 
         Aturan:
         - Saham aktif selalu diteruskan ke State Engine.
+        - Penurunan Value tidak mengeluarkan saham yang sudah aktif.
         - EXIT hanya mengikuti sinyal EXIT = 1 dari AFL.
         - Kandidat baru harus lolos entry conditions dan Value.
         """
@@ -146,21 +147,10 @@ class ScreeningService:
             exit_signal = self.is_exit(row)
 
             if is_active:
-                # Saham aktif keluar dari monitor jika Value turun di bawah
-                # batas yang diminta. Baris Value kosong tidak memicu exit.
-                value_available = (
-                    row.get("Value") not in (None, "")
-                    or row.get("Value (Bio)") not in (None, "")
-                )
-                if value_available and self.value_of(row) < 5_000_000_000:
-                    row["_force_exit"] = True
-                    row["_exit_reason"] = "Value < Rp5 miliar"
-
-                # Sinyal EXIT=1 dari AFL tetap diproses oleh State Engine.
                 state_rows.append(row)
                 active_rows += 1
 
-                if exit_signal or row.get("_force_exit"):
+                if exit_signal:
                     exit_rows += 1
 
                 continue

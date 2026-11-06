@@ -155,6 +155,50 @@ def initialize_database(database_file=None):
         )
     """)
 
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS paper_trades (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticker TEXT NOT NULL,
+            signal_time TEXT,
+            entry_time TEXT NOT NULL,
+            entry_price REAL NOT NULL,
+            sl_price REAL NOT NULL,
+            initial_sl_price REAL,
+            tp_price REAL NOT NULL,
+            lots INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('OPEN', 'TP', 'SL', 'CLOSED')),
+            exit_time TEXT,
+            exit_price REAL,
+            pnl_rp REAL,
+            pnl_pct REAL,
+            reason TEXT,
+            confidence REAL,
+            signal_reason TEXT,
+            entry_fee_pct REAL NOT NULL DEFAULT 0.15,
+            exit_fee_pct REAL NOT NULL DEFAULT 0.25,
+            risk_amount REAL,
+            remaining_shares INTEGER,
+            partial_taken INTEGER NOT NULL DEFAULT 0,
+            partial_shares INTEGER NOT NULL DEFAULT 0,
+            partial_exit_time TEXT,
+            partial_exit_price REAL,
+            partial_pnl_rp REAL,
+            exit_reason TEXT,
+            universe_code TEXT,
+            daily_value REAL,
+            ma8_daily REAL
+        )
+    """)
+    ensure_paper_trade_schema(connection)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_paper_trades_status_ticker
+        ON paper_trades(status, ticker)
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_paper_trades_exit_time
+        ON paper_trades(exit_time)
+    """)
+
     # One row per continuous period a ticker stays on the screener.
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS screener_history (
@@ -256,6 +300,35 @@ def _ensure_column(connection, table, column, column_type):
     }
     if column not in existing:
         connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
+
+
+def ensure_paper_trade_schema(connection):
+    """Apply additive paper-trade migrations to an existing connection."""
+    for column, column_type in (
+        ("initial_sl_price", "REAL"),
+        ("remaining_shares", "INTEGER"),
+        ("partial_taken", "INTEGER NOT NULL DEFAULT 0"),
+        ("partial_shares", "INTEGER NOT NULL DEFAULT 0"),
+        ("partial_exit_time", "TEXT"),
+        ("partial_exit_price", "REAL"),
+        ("partial_pnl_rp", "REAL"),
+        ("exit_reason", "TEXT"),
+        ("universe_code", "TEXT"),
+        ("daily_value", "REAL"),
+        ("ma8_daily", "REAL"),
+    ):
+        _ensure_column(connection, "paper_trades", column, column_type)
+
+    connection.execute("""
+        UPDATE paper_trades
+        SET initial_sl_price=sl_price
+        WHERE initial_sl_price IS NULL
+    """)
+    connection.execute("""
+        UPDATE paper_trades
+        SET remaining_shares=lots * 100
+        WHERE status='OPEN' AND remaining_shares IS NULL
+    """)
 
 
 def save_scan_snapshot(

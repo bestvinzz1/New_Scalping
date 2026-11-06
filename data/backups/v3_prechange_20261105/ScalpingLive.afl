@@ -1,0 +1,573 @@
+_SECTION_BEGIN("Scalping Live");
+
+// ==========================================================
+// SCALPING LIVE + 6-BAR FRACTAL MARKET STRUCTURE
+// Support 2 levels | Resistance 2 levels
+// ==========================================================
+
+
+// ==========================================================
+// 1. SETTINGS
+// ==========================================================
+
+COMPOSITE_SYMBOL = "COMPOSITE";
+
+StructureThreshold = Param(
+    "Structure Threshold ATR",
+    0.30,
+    0.00,
+    1.00,
+    0.05
+);
+
+
+// ==========================================================
+// 2. UNIVERSE
+// ==========================================================
+
+Ticker = Name();
+
+IsFourLetter = StrLen(Ticker) == 4;
+ExcludeX = StrLeft(Ticker, 1) != "X";
+
+ExcludeIndex =
+    Ticker != "ISSI"
+    AND Ticker != "LQ45";
+
+Universe =
+    C > 50
+    AND IsFourLetter
+    AND ExcludeX
+    AND ExcludeIndex;
+
+
+// ==========================================================
+// 3. DAILY PRICE DATA
+// ==========================================================
+
+LastPrice = C;
+HighPrice = H;
+LowPrice = L;
+Volume = V;
+
+PreviousClose = Ref(C, -1);
+
+TodayPct =
+    IIf(
+        PreviousClose > 0,
+        (LastPrice / PreviousClose - 1) * 100,
+        0
+    );
+
+RangePct =
+    IIf(
+        LowPrice > 0,
+        (HighPrice - LowPrice) / LowPrice * 100,
+        0
+    );
+
+RangeOK = RangePct >= 4;
+
+StockPositionPct =
+    IIf(
+        HighPrice > LowPrice,
+        (LastPrice - LowPrice) /
+        (HighPrice - LowPrice) * 100,
+        0
+    );
+
+Stock75 = LowPrice + 0.75 * (HighPrice - LowPrice);
+Stock90 = LowPrice + 0.90 * (HighPrice - LowPrice);
+Stock50 = LowPrice + 0.50 * (HighPrice - LowPrice);
+
+
+// ==========================================================
+// 4. EXIT CONDITION
+// Dipertahankan sesuai AFL yang kamu kirim
+// ==========================================================
+
+ExitCondition = StockPositionPct < 50;
+
+
+// ==========================================================
+// 5. COMPOSITE
+// ==========================================================
+
+CompositeClose = LastValue(Foreign(COMPOSITE_SYMBOL, "C"));
+CompositeHigh = LastValue(Foreign(COMPOSITE_SYMBOL, "H"));
+CompositeLow = LastValue(Foreign(COMPOSITE_SYMBOL, "L"));
+
+CompositeRange = CompositeHigh - CompositeLow;
+
+CompositePct =
+    IIf(
+        CompositeRange > 0,
+        (CompositeClose - CompositeLow) /
+        CompositeRange * 100,
+        0
+    );
+
+DynamicCandleOK =
+    IIf(
+        CompositePct < 25,
+        StockPositionPct > 75,
+        IIf(
+            CompositePct < 50,
+            StockPositionPct > 90,
+            C == H
+        )
+    );
+
+
+// ==========================================================
+// 6. HAKA / HAKI AND ATR
+// ==========================================================
+
+HakaHakiPct = Aux2 * 100;
+
+ATRArray = ATR(14);
+
+ATR14Pct =
+    IIf(
+        LastPrice > 0,
+        ATRArray / LastPrice * 100,
+        0
+    );
+
+
+// ==========================================================
+// 7. LAST BAR AND SCREENING FLAGS
+// ==========================================================
+
+LastBar = BarIndex() == LastValue(BarIndex());
+
+ScreenCondition =
+    Universe
+    AND LastBar
+    AND RangeOK
+    AND DynamicCandleOK;
+
+ExitSignal =
+    Universe
+    AND LastBar
+    AND ExitCondition;
+
+CloseHigh = LastPrice == HighPrice;
+
+Alert =
+    ScreenCondition
+    AND CloseHigh;
+
+
+// ==========================================================
+// 8. CONFIRMED 6-BAR FRACTAL
+//
+// Pivot has 2 bars to its left and 3 bars to its right.
+// ==========================================================
+
+ConfirmedFractalBar =
+    BarIndex() <= BarCount - 4;
+
+FractalHigh =
+    ConfirmedFractalBar
+    AND H > Ref(H, 1)
+    AND H > Ref(H, 2)
+    AND H >= Ref(H, -1)
+    AND H >= Ref(H, -2)
+    AND H >= Ref(H, -3);
+
+FractalLow =
+    ConfirmedFractalBar
+    AND L < Ref(L, 1)
+    AND L < Ref(L, 2)
+    AND L <= Ref(L, -1)
+    AND L <= Ref(L, -2)
+    AND L <= Ref(L, -3);
+
+
+// ==========================================================
+// 9. HH / LH / HL / LL CLASSIFICATION
+//
+// Structure code:
+//  1 = HH
+//  2 = HL
+// -1 = LH
+// -2 = LL
+// ==========================================================
+
+HighStructure = 0;
+LowStructure = 0;
+
+PreviousAcceptedHigh = 0;
+PreviousAcceptedLow = 0;
+
+for (i = 0; i < BarCount; i++)
+{
+    Threshold = Nz(ATRArray[i]) * StructureThreshold;
+
+    if (FractalHigh[i])
+    {
+        CurrentHigh = H[i];
+
+        if (PreviousAcceptedHigh == 0)
+        {
+            PreviousAcceptedHigh = CurrentHigh;
+        }
+        else
+        if (CurrentHigh > PreviousAcceptedHigh + Threshold)
+        {
+            HighStructure[i] = 1;
+            PreviousAcceptedHigh = CurrentHigh;
+        }
+        else
+        if (CurrentHigh < PreviousAcceptedHigh - Threshold)
+        {
+            HighStructure[i] = -1;
+            PreviousAcceptedHigh = CurrentHigh;
+        }
+    }
+
+    if (FractalLow[i])
+    {
+        CurrentLow = L[i];
+
+        if (PreviousAcceptedLow == 0)
+        {
+            PreviousAcceptedLow = CurrentLow;
+        }
+        else
+        if (CurrentLow > PreviousAcceptedLow + Threshold)
+        {
+            LowStructure[i] = 1;
+            PreviousAcceptedLow = CurrentLow;
+        }
+        else
+        if (CurrentLow < PreviousAcceptedLow - Threshold)
+        {
+            LowStructure[i] = -1;
+            PreviousAcceptedLow = CurrentLow;
+        }
+    }
+}
+
+
+// ==========================================================
+// 10. STRUCTURE EVENTS
+// ==========================================================
+
+StructureEvent = 0;
+StructurePrice = Null;
+
+for (i = 0; i < BarCount; i++)
+{
+    if (FractalHigh[i] AND HighStructure[i] == 1)
+    {
+        StructureEvent[i] = 1;
+        StructurePrice[i] = H[i];
+    }
+    else
+    if (FractalHigh[i] AND HighStructure[i] == -1)
+    {
+        StructureEvent[i] = -1;
+        StructurePrice[i] = H[i];
+    }
+    else
+    if (FractalLow[i] AND LowStructure[i] == 1)
+    {
+        StructureEvent[i] = 2;
+        StructurePrice[i] = L[i];
+    }
+    else
+    if (FractalLow[i] AND LowStructure[i] == -1)
+    {
+        StructureEvent[i] = -2;
+        StructurePrice[i] = L[i];
+    }
+}
+
+
+// ==========================================================
+// 11. PREVIOUS STRUCTURE -> LAST STRUCTURE
+// ==========================================================
+
+PreviousStructureCode = 0;
+LastStructureCode = 0;
+
+PreviousStructurePrice = 0;
+LastStructurePrice = 0;
+
+for (i = 0; i < BarCount; i++)
+{
+    if (StructureEvent[i] != 0)
+    {
+        PreviousStructureCode = LastStructureCode;
+        PreviousStructurePrice = LastStructurePrice;
+
+        LastStructureCode = StructureEvent[i];
+        LastStructurePrice = StructurePrice[i];
+    }
+}
+
+PreviousStructureCodeArray = Null;
+LastStructureCodeArray = Null;
+
+PreviousStructurePriceArray = Null;
+LastStructurePriceArray = Null;
+
+PreviousStructureCodeArray[BarCount - 1] =
+    PreviousStructureCode;
+
+LastStructureCodeArray[BarCount - 1] =
+    LastStructureCode;
+
+PreviousStructurePriceArray[BarCount - 1] =
+    PreviousStructurePrice;
+
+LastStructurePriceArray[BarCount - 1] =
+    LastStructurePrice;
+
+
+// ==========================================================
+// 12. SUPPORT / RESISTANCE
+//
+// S1-S2: confirmed fractal lows below last price
+// R1-R2: confirmed fractal highs above last price
+//
+// Latest eligible fractal first.
+// A level is excluded if a later candle breaks it.
+// ==========================================================
+
+PriceNow = LastValue(C);
+
+R1 = 0;
+R2 = 0;
+
+S1 = 0;
+S2 = 0;
+
+ResistanceCount = 0;
+
+for (i = BarCount - 4; i >= 0; i--)
+{
+    if (FractalHigh[i] AND H[i] > PriceNow)
+    {
+        CandidateResistance = H[i];
+        ResistanceBroken = 0;
+
+        for (j = i + 1; j < BarCount; j++)
+        {
+            if (H[j] > CandidateResistance)
+            {
+                ResistanceBroken = 1;
+                break;
+            }
+        }
+
+        if (ResistanceBroken == 0)
+        {
+            ResistanceCount++;
+
+            if (ResistanceCount == 1)
+                R1 = CandidateResistance;
+            else
+            if (ResistanceCount == 2)
+            {
+                R2 = CandidateResistance;
+                break;
+            }
+        }
+    }
+}
+
+SupportCount = 0;
+
+for (i = BarCount - 4; i >= 0; i--)
+{
+    if (FractalLow[i] AND L[i] < PriceNow)
+    {
+        CandidateSupport = L[i];
+        SupportBroken = 0;
+
+        for (j = i + 1; j < BarCount; j++)
+        {
+            if (L[j] < CandidateSupport)
+            {
+                SupportBroken = 1;
+                break;
+            }
+        }
+
+        if (SupportBroken == 0)
+        {
+            SupportCount++;
+
+            if (SupportCount == 1)
+                S1 = CandidateSupport;
+            else
+            if (SupportCount == 2)
+            {
+                S2 = CandidateSupport;
+                break;
+            }
+        }
+    }
+}
+
+
+// ==========================================================
+// 13. CHART STATUS
+//
+// Structure status uses the latest classified fractal.
+// CHoCH/BOS status is a simple price-break check against
+// the latest confirmed fractal levels.
+// ==========================================================
+
+LastFractalHigh = LastValue(ValueWhen(FractalHigh, H));
+LastFractalLow = LastValue(ValueWhen(FractalLow, L));
+
+LastStructureStatus =
+    IIf(
+        LastStructureCode == 1, 1,
+        IIf(
+            LastStructureCode == 2, 2,
+            IIf(
+                LastStructureCode == -1, 3,
+                IIf(LastStructureCode == -2, 4, 0)
+            )
+        )
+    );
+
+// Status codes:
+// 0 = NONE
+// 1 = HH
+// 2 = HL
+// 3 = LH
+// 4 = LL
+
+BullBreak = C > LastFractalHigh;
+BearBreak = C < LastFractalLow;
+
+ChartStatusCode =
+    IIf(
+        BullBreak, 1,
+        IIf(BearBreak, 2, 0)
+    );
+
+// Chart status:
+// 0 = BETWEEN FRACTALS
+// 1 = BULLISH BREAK
+// 2 = BEARISH BREAK
+
+ChartStatusArray = Null;
+ChartStatusArray[BarCount - 1] =
+    LastValue(ChartStatusCode);
+
+
+// ==========================================================
+// 14. EXPLORATION
+// Keep existing column names intact for Python.
+// ==========================================================
+
+Filter = Universe AND LastBar;
+
+AddColumn(LastPrice, "Last Price", 1.2);
+AddColumn(TodayPct, "Today %", 1.2);
+AddColumn(ATR14Pct, "Volatility ATR %", 1.2);
+AddColumn(HakaHakiPct, "Haka/Haki %", 1.2);
+AddColumn(RangePct, "Range %", 1.2);
+AddColumn(StockPositionPct, "Stock Position %", 1.2);
+AddColumn(CompositePct, "Composite %", 1.2);
+AddColumn(Stock75, "Stock 75%", 1.2);
+AddColumn(Stock90, "Stock 90%", 1.2);
+AddColumn(Stock50, "Stock 50%", 1.2);
+AddColumn(HighPrice * Volume, "Value", 1.2);
+
+AddColumn(IIf(ExitSignal, 1, 0), "EXIT", 1.0);
+AddColumn(IIf(Alert, 1, 0), "ALERT Close=High", 1.0);
+
+AddColumn(IIf(RangeOK, 1, 0), "Range >=4%?", 1.0);
+AddColumn(IIf(DynamicCandleOK, 1, 0), "Dynamic OK?", 1.0);
+
+AddColumn(LastPrice, "DEBUG Last Price", 1.2);
+AddColumn(HighPrice, "DEBUG Daily High", 1.2);
+AddColumn(LowPrice, "DEBUG Daily Low", 1.2);
+AddColumn(PreviousClose, "DEBUG Prev Close", 1.2);
+
+
+// ==========================================================
+// 15. NEW SUPPORT / RESISTANCE COLUMNS
+// ==========================================================
+
+AddColumn(S1, "S1", 1.2);
+AddColumn(S2, "S2", 1.2);
+
+AddColumn(R1, "R1", 1.2);
+AddColumn(R2, "R2", 1.2);
+// The exploration uses daily bars; 252 bars is approximately 52 trading weeks.
+AddColumn(LLV(L, 252), "52 Week Low", 1.2);
+AddColumn(HHV(H, 252), "52 Week High", 1.2);
+
+
+// ==========================================================
+// 16. NEW STRUCTURE COLUMNS
+// Previous Structure must precede Last Structure.
+// ==========================================================
+
+AddMultiTextColumn(
+    PreviousStructureCodeArray + 2,
+    "LL\nNONE\nHH\nLH\nHL",
+    "Previous Structure"
+);
+
+AddColumn(
+    PreviousStructurePriceArray,
+    "Previous Structure Price",
+    1.2
+);
+
+AddMultiTextColumn(
+    LastStructureCodeArray + 2,
+    "LL\nNONE\nHH\nLH\nHL",
+    "Last Structure"
+);
+
+AddColumn(
+    LastStructurePriceArray,
+    "Last Structure Price",
+    1.2
+);
+
+
+// ==========================================================
+// 17. CHART STATUS COLUMN
+// ==========================================================
+
+AddMultiTextColumn(
+    ChartStatusArray,
+    "BETWEEN FRACTALS\nBULLISH BREAK\nBEARISH BREAK",
+    "Chart Status"
+);
+
+
+// ==========================================================
+// 18. TITLE
+// ==========================================================
+
+Title =
+    EncodeColor(colorWhite)
+    + Name()
+    + " | Last: "
+    + NumToStr(LastPrice, 1.2)
+    + " | Today: "
+    + NumToStr(TodayPct, 1.2)
+    + "% | Range: "
+    + NumToStr(RangePct, 1.2)
+    + "% | Stock: "
+    + NumToStr(StockPositionPct, 1.2)
+    + "% | Composite: "
+    + NumToStr(CompositePct, 1.2)
+    + "% | Haka/Haki: "
+    + NumToStr(HakaHakiPct, 1.2)
+    + "%";
+
+_SECTION_END();

@@ -413,6 +413,10 @@ for (i = BarCount - 4; i >= 0; i--)
     }
 }
 
+// Use the 52-week low as S1 only when no valid fractal support exists.
+Support52WLow = LastValue(LLV(L, 252));
+if (S1 <= 0 AND Support52WLow > 0 AND Support52WLow <= PriceNow)
+    S1 = Support52WLow;
 
 // ==========================================================
 // 13. CHART STATUS
@@ -480,7 +484,7 @@ AddColumn(CompositePct, "Composite %", 1.2);
 AddColumn(Stock75, "Stock 75%", 1.2);
 AddColumn(Stock90, "Stock 90%", 1.2);
 AddColumn(Stock50, "Stock 50%", 1.2);
-AddColumn(Volume * Close, "Value", 1.2);
+AddColumn(HighPrice * Volume, "Value", 1.2);
 
 AddColumn(IIf(ExitSignal, 1, 0), "EXIT", 1.0);
 AddColumn(IIf(Alert, 1, 0), "ALERT Close=High", 1.0);
@@ -548,6 +552,108 @@ AddMultiTextColumn(
     "Chart Status"
 );
 
+// ==========================================================
+// 19. V3 TECHNICAL SNAPSHOT - ADDITIVE OUTPUTS
+// Existing scan filters and output columns above remain unchanged.
+// ==========================================================
+
+V3ATR14 = ATR(14);
+V3ATR14Pct = IIf(C > 0, V3ATR14 / C * 100, Null);
+V3MA8 = MA(C, 8);
+V3MA13 = MA(C, 13);
+V3MA20 = MA(C, 20);
+V3MA55 = MA(C, 55);
+V3DailyValue = C * V;
+V3VMA20 = MA(V, 20);
+V3VMA60 = MA(V, 60);
+V3AverageDailyValue20 = V3MA20 * V3VMA20;
+
+V3ROC1d = ROC(C, 1);
+V3ROC1w = ROC(C, 5);
+V3ROC1m = ROC(C, 21);
+V3ROC3m = ROC(C, 63);
+V3ROC6m = ROC(C, 126);
+V3RS1d = IIf(V3ATR14Pct > 0, V3ROC1d / V3ATR14Pct, Null);
+V3RS1w = IIf(V3ATR14Pct > 0, V3ROC1w / V3ATR14Pct, Null);
+V3RS1m = IIf(V3ATR14Pct > 0, V3ROC1m / V3ATR14Pct, Null);
+V3RS3m = IIf(V3ATR14Pct > 0, V3ROC3m / V3ATR14Pct, Null);
+V3RS6m = IIf(V3ATR14Pct > 0, V3ROC6m / V3ATR14Pct, Null);
+V3WeightedRS =
+    IIf(
+        NOT IsNull(V3RS1d) AND NOT IsNull(V3RS1w)
+        AND NOT IsNull(V3RS1m) AND NOT IsNull(V3RS3m)
+        AND NOT IsNull(V3RS6m),
+        (5 * V3RS1d + 4 * V3RS1w + 3 * V3RS1m
+            + 2 * V3RS3m + V3RS6m) / 15,
+        Null
+    );
+
+V3SupportIs52WLow =
+    S1 > 0 AND Abs(S1 - LLV(L, 252)) <= 0.005;
+V3SupportSourceCode = IIf(V3SupportIs52WLow, 1, 0);
+
+SetForeign(COMPOSITE_SYMBOL);
+V3IHSGClose = C;
+V3IHSGATR14 = ATR(14);
+V3IHSGATR14Pct = IIf(C > 0, V3IHSGATR14 / C * 100, Null);
+V3IHSGROC1d = ROC(C, 1);
+V3IHSGROC1w = ROC(C, 5);
+V3IHSGROC1m = ROC(C, 21);
+V3IHSGROC3m = ROC(C, 63);
+V3IHSGROC6m = ROC(C, 126);
+V3IHSGRS1d = IIf(V3IHSGATR14Pct > 0, V3IHSGROC1d / V3IHSGATR14Pct, Null);
+V3IHSGRS1w = IIf(V3IHSGATR14Pct > 0, V3IHSGROC1w / V3IHSGATR14Pct, Null);
+V3IHSGRS1m = IIf(V3IHSGATR14Pct > 0, V3IHSGROC1m / V3IHSGATR14Pct, Null);
+V3IHSGRS3m = IIf(V3IHSGATR14Pct > 0, V3IHSGROC3m / V3IHSGATR14Pct, Null);
+V3IHSGRS6m = IIf(V3IHSGATR14Pct > 0, V3IHSGROC6m / V3IHSGATR14Pct, Null);
+V3IHSGWeightedRS =
+    IIf(
+        NOT IsNull(V3IHSGRS1d) AND NOT IsNull(V3IHSGRS1w)
+        AND NOT IsNull(V3IHSGRS1m) AND NOT IsNull(V3IHSGRS3m)
+        AND NOT IsNull(V3IHSGRS6m),
+        (5 * V3IHSGRS1d + 4 * V3IHSGRS1w + 3 * V3IHSGRS1m
+            + 2 * V3IHSGRS3m + V3IHSGRS6m) / 15,
+        Null
+    );
+RestorePriceArrays();
+
+AddColumn(V3DailyValue, "Daily Value", 1.0);
+AddColumn(V3AverageDailyValue20, "Average Daily Value 20D", 1.0);
+AddColumn(V, "Daily Volume", 1.0);
+AddColumn(V3MA8, "MA8 Daily", 1.2);
+AddColumn(V3MA13, "MA13 Daily", 1.2);
+AddColumn(V3MA20, "MA20 Daily", 1.2);
+AddColumn(V3MA55, "MA55 Daily", 1.2);
+AddColumn(V3ATR14, "ATR14", 1.2);
+AddColumn(V3ATR14Pct, "ATR14 %", 1.2);
+AddColumn(V3VMA20, "VMA20", 1.0);
+AddColumn(V3VMA60, "VMA60", 1.0);
+AddColumn(V3ROC1d, "ROC1d", 1.2);
+AddColumn(V3ROC1w, "ROC1w", 1.2);
+AddColumn(V3ROC1m, "ROC1m", 1.2);
+AddColumn(V3ROC3m, "ROC3m", 1.2);
+AddColumn(V3ROC6m, "ROC6m", 1.2);
+AddColumn(V3RS1d, "RS1d", 1.3);
+AddColumn(V3RS1w, "RS1w", 1.3);
+AddColumn(V3RS1m, "RS1m", 1.3);
+AddColumn(V3RS3m, "RS3m", 1.3);
+AddColumn(V3RS6m, "RS6m", 1.3);
+AddColumn(V3WeightedRS, "Weighted RS Score", 1.3);
+AddColumn(V3SupportIs52WLow, "Support1 52W Low", 1.0);
+AddMultiTextColumn(V3SupportSourceCode, "FRACTAL\n52W_LOW", "Support1 Source");
+AddColumn(V3IHSGClose, "IHSG Close", 1.2);
+AddColumn(V3IHSGATR14Pct, "IHSG ATR14 %", 1.2);
+AddColumn(V3IHSGROC1d, "IHSG ROC1d", 1.2);
+AddColumn(V3IHSGROC1w, "IHSG ROC1w", 1.2);
+AddColumn(V3IHSGROC1m, "IHSG ROC1m", 1.2);
+AddColumn(V3IHSGROC3m, "IHSG ROC3m", 1.2);
+AddColumn(V3IHSGROC6m, "IHSG ROC6m", 1.2);
+AddColumn(V3IHSGRS1d, "IHSG RS1d", 1.3);
+AddColumn(V3IHSGRS1w, "IHSG RS1w", 1.3);
+AddColumn(V3IHSGRS1m, "IHSG RS1m", 1.3);
+AddColumn(V3IHSGRS3m, "IHSG RS3m", 1.3);
+AddColumn(V3IHSGRS6m, "IHSG RS6m", 1.3);
+AddColumn(V3IHSGWeightedRS, "IHSG Weighted RS Score", 1.3);
 
 // ==========================================================
 // 18. TITLE

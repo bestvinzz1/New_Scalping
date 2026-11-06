@@ -1,0 +1,341 @@
+_SECTION_BEGIN("Technical Daily");
+
+// ==========================================================
+// TECHNICAL DAILY EOD EXTRACTOR FOR MARKET DATABASE
+// Menghitung indikator teknikal harian lengkap untuk seluruh
+// saham IDX setelah pasar tutup.
+// ==========================================================
+
+// ==========================================================
+// 1. UNIVERSE FILTER
+// ==========================================================
+
+Ticker = Name();
+
+IsFourLetter = StrLen(Ticker) == 4;
+ExcludeX     = StrLeft(Ticker, 1) != "X";
+ExcludeIndex = Ticker != "ISSI" AND Ticker != "LQ45";
+
+Universe =
+    C > 50
+    AND IsFourLetter
+    AND ExcludeX
+    AND ExcludeIndex;
+
+Filter = Universe;
+
+
+// ==========================================================
+// 2. PRICE & VOLUME METRICS
+// ==========================================================
+
+OpenPrice     = O;
+HighPrice     = H;
+LowPrice      = L;
+ClosePrice    = C;
+VolumeVal     = V;
+DailyValue    = VolumeVal * ClosePrice;
+
+PreviousClose = Ref(ClosePrice, -1);
+TodayPct =
+    IIf(
+        PreviousClose > 0,
+        (ClosePrice / PreviousClose - 1) * 100,
+        0
+    );
+
+
+// ==========================================================
+// 3. MOVING AVERAGES (MA 20, 50, 100, 200)
+// ==========================================================
+
+MA20Val  = MA(ClosePrice, 20);
+MA50Val  = MA(ClosePrice, 50);
+MA100Val = MA(ClosePrice, 100);
+MA200Val = MA(ClosePrice, 200);
+
+
+// ==========================================================
+// 4. SUPERTREND (ATR 10, Multiplier 3.0)
+// ==========================================================
+
+ST_Period = 10;
+ST_Mult   = 3.0;
+
+hl2 = (HighPrice + LowPrice) / 2;
+atrVal = ATR(ST_Period);
+
+upperBand = hl2 + (ST_Mult * atrVal);
+lowerBand = hl2 - (ST_Mult * atrVal);
+
+SuperTrendVal = 0;
+TrendDir      = 1;
+SupertrendDirVal = 1;
+
+for (i = 1; i < BarCount; i++)
+{
+    if (ClosePrice[i] > upperBand[i-1])
+        TrendDir = 1;
+    else if (ClosePrice[i] < lowerBand[i-1])
+        TrendDir = -1;
+    else
+    {
+        TrendDir = Nz(TrendDir, 1);
+        if (TrendDir == 1 AND lowerBand[i] < lowerBand[i-1])
+            lowerBand[i] = lowerBand[i-1];
+        if (TrendDir == -1 AND upperBand[i] > upperBand[i-1])
+            upperBand[i] = upperBand[i-1];
+    }
+    
+    if (TrendDir == 1)
+        SuperTrendVal[i] = lowerBand[i];
+    else
+        SuperTrendVal[i] = upperBand[i];
+
+    SupertrendDirVal[i] = TrendDir;
+}
+
+
+// ==========================================================
+// 5. PARABOLIC SAR
+// ==========================================================
+
+SARVal = SAR(0.02, 0.20);
+
+
+// ==========================================================
+// 6. CONFIRMED 6-BAR FRACTAL & S/R LEVELS
+// ==========================================================
+
+ConfirmedFractalBar = BarIndex() <= BarCount - 4;
+
+FractalHighBar =
+    ConfirmedFractalBar
+    AND H > Ref(H, 1)
+    AND H > Ref(H, 2)
+    AND H >= Ref(H, -1)
+    AND H >= Ref(H, -2)
+    AND H >= Ref(H, -3);
+
+FractalLowBar =
+    ConfirmedFractalBar
+    AND L < Ref(L, 1)
+    AND L < Ref(L, 2)
+    AND L <= Ref(L, -1)
+    AND L <= Ref(L, -2)
+    AND L <= Ref(L, -3);
+
+PriceNow = LastValue(ClosePrice);
+
+// Hitung Resistance R1 & R2
+R1Val = 0;
+R2Val = 0;
+ResCount = 0;
+
+for (i = BarCount - 4; i >= 0; i--)
+{
+    if (FractalHighBar[i] AND H[i] > PriceNow)
+    {
+        CandRes = H[i];
+        Broken = 0;
+        for (j = i + 1; j < BarCount; j++)
+        {
+            if (H[j] > CandRes) { Broken = 1; break; }
+        }
+        if (Broken == 0)
+        {
+            ResCount++;
+            if (ResCount == 1) R1Val = CandRes;
+            else if (ResCount == 2) { R2Val = CandRes; break; }
+        }
+    }
+}
+
+// Hitung Support S1 & S2
+S1Val = 0;
+S2Val = 0;
+SupCount = 0;
+
+for (i = BarCount - 4; i >= 0; i--)
+{
+    if (FractalLowBar[i] AND L[i] < PriceNow)
+    {
+        CandSup = L[i];
+        Broken = 0;
+        for (j = i + 1; j < BarCount; j++)
+        {
+            if (L[j] < CandSup) { Broken = 1; break; }
+        }
+        if (Broken == 0)
+        {
+            SupCount++;
+            if (SupCount == 1) S1Val = CandSup;
+            else if (SupCount == 2) { S2Val = CandSup; break; }
+        }
+    }
+}
+
+// 52-Week High & Low
+High52WVal = HHV(H, 252);
+Low52WVal  = LLV(L, 252);
+Low52WLast = LastValue(Low52WVal);
+if (S1Val <= 0 AND Low52WLast > 0 AND Low52WLast <= PriceNow)
+    S1Val = Low52WLast;
+
+// Latest Fractal Values
+LatestFractalHigh = ValueWhen(FractalHighBar, H, 1);
+LatestFractalLow  = ValueWhen(FractalLowBar, L, 1);
+
+// Chart Status
+ChartStatusStr = "BETWEEN FRACTALS";
+if (PriceNow > LatestFractalHigh)
+    ChartStatusStr = "BULLISH BREAK";
+else if (PriceNow < LatestFractalLow)
+    ChartStatusStr = "BEARISH BREAK";
+
+
+// ==========================================================
+// 7. OSCILLATORS & VOLUME MA
+// ==========================================================
+
+RSI14Val = RSI(14);
+VMA20Val = MA(VolumeVal, 20);
+VMA60Val = MA(VolumeVal, 60);
+MA13Val = MA(ClosePrice, 13);
+MA55Val = MA(ClosePrice, 55);
+ROC1dVal = ROC(ClosePrice, 1);
+ROC1wVal = ROC(ClosePrice, 5);
+ROC1mVal = ROC(ClosePrice, 21);
+ROC3mVal = ROC(ClosePrice, 63);
+ROC6mVal = ROC(ClosePrice, 126);
+ATR14Val = ATR(14);
+ATR14PctVal = IIf(ClosePrice > 0, ATR14Val / ClosePrice * 100, Null);
+RS1dVal = IIf(ATR14PctVal > 0, ROC1dVal / ATR14PctVal, Null);
+RS1wVal = IIf(ATR14PctVal > 0, ROC1wVal / ATR14PctVal, Null);
+RS1mVal = IIf(ATR14PctVal > 0, ROC1mVal / ATR14PctVal, Null);
+RS3mVal = IIf(ATR14PctVal > 0, ROC3mVal / ATR14PctVal, Null);
+RS6mVal = IIf(ATR14PctVal > 0, ROC6mVal / ATR14PctVal, Null);
+
+SetForeign("COMPOSITE");
+IHSGCloseVal = C;
+IHSGATR14Val = ATR(14);
+IHSGATR14PctVal = IIf(C > 0, IHSGATR14Val / C * 100, Null);
+IHSGROC1dVal = ROC(C, 1);
+IHSGROC1wVal = ROC(C, 5);
+IHSGROC1mVal = ROC(C, 21);
+IHSGROC3mVal = ROC(C, 63);
+IHSGROC6mVal = ROC(C, 126);
+IHSGRS1dVal = IIf(IHSGATR14PctVal > 0, IHSGROC1dVal / IHSGATR14PctVal, Null);
+IHSGRS1wVal = IIf(IHSGATR14PctVal > 0, IHSGROC1wVal / IHSGATR14PctVal, Null);
+IHSGRS1mVal = IIf(IHSGATR14PctVal > 0, IHSGROC1mVal / IHSGATR14PctVal, Null);
+IHSGRS3mVal = IIf(IHSGATR14PctVal > 0, IHSGROC3mVal / IHSGATR14PctVal, Null);
+IHSGRS6mVal = IIf(IHSGATR14PctVal > 0, IHSGROC6mVal / IHSGATR14PctVal, Null);
+IHSGWeightedRSVal =
+    IIf(
+        NOT IsNull(IHSGRS1dVal) AND NOT IsNull(IHSGRS1wVal)
+        AND NOT IsNull(IHSGRS1mVal) AND NOT IsNull(IHSGRS3mVal)
+        AND NOT IsNull(IHSGRS6mVal),
+        (5 * IHSGRS1dVal + 4 * IHSGRS1wVal + 3 * IHSGRS1mVal
+            + 2 * IHSGRS3mVal + IHSGRS6mVal) / 15,
+        Null
+    );
+RestorePriceArrays();
+
+// Format Tanggal ISO (YYYY-MM-DD)
+DateStr = StrFormat("%04.0f-%02.0f-%02.0f", Year(), Month(), Day());
+
+
+// ==========================================================
+// 8. EXPLORATION COLUMNS
+// ==========================================================
+
+AddColumn(OpenPrice, "Open", 1.2);
+AddColumn(HighPrice, "High", 1.2);
+AddColumn(LowPrice, "Low", 1.2);
+AddColumn(ClosePrice, "Close", 1.2);
+AddColumn(VolumeVal, "Volume", 1.0);
+AddColumn(DailyValue, "Value", 1.0);
+AddColumn(TodayPct, "Today %", 1.2);
+
+AddColumn(MA20Val, "MA20", 1.2);
+AddColumn(MA50Val, "MA50", 1.2);
+AddColumn(MA100Val, "MA100", 1.2);
+AddColumn(MA200Val, "MA200", 1.2);
+AddColumn(MA(ClosePrice, 8), "MA8 Daily", 1.2);
+AddColumn(MA13Val, "MA13 Daily", 1.2);
+AddColumn(MA55Val, "MA55 Daily", 1.2);
+AddColumn(ATR14Val, "ATR14", 1.2);
+AddColumn(
+    ATR14PctVal,
+    "ATR14 %",
+    1.2
+);
+AddColumn(
+    IIf(LowPrice > 0, (HighPrice - LowPrice) / LowPrice * 100, 0),
+    "Range %",
+    1.2
+);
+
+AddColumn(SuperTrendVal, "Supertrend", 1.2);
+AddColumn(SupertrendDirVal, "SupertrendDir", 1.0);
+AddColumn(SARVal, "SAR", 1.2);
+
+AddColumn(S1Val, "S1", 1.2);
+AddColumn(S2Val, "S2", 1.2);
+AddColumn(R1Val, "R1", 1.2);
+AddColumn(R2Val, "R2", 1.2);
+
+AddColumn(High52WVal, "52W High", 1.2);
+AddColumn(Low52WVal, "52W Low", 1.2);
+Support1Is52WLow = IIf(S1Val > 0 AND Abs(S1Val - Low52WVal) <= 0.005, 1, 0);
+AddColumn(Support1Is52WLow, "Support1 52W Low", 1.0);
+AddMultiTextColumn(
+    IIf(Support1Is52WLow, 1, 0),
+    "FRACTAL\n52W_LOW",
+    "Support1 Source"
+);
+AddColumn(LatestFractalHigh, "Fractal High", 1.2);
+AddColumn(LatestFractalLow, "Fractal Low", 1.2);
+AddTextColumn(ChartStatusStr, "Chart Status");
+
+AddColumn(RSI14Val, "RSI14", 1.2);
+AddColumn(VMA20Val, "VMA20", 1.0);
+AddColumn(VMA60Val, "VMA60", 1.0);
+AddColumn(ROC1dVal, "ROC1d", 1.2);
+AddColumn(ROC1wVal, "ROC1w", 1.2);
+AddColumn(ROC1mVal, "ROC1m", 1.2);
+AddColumn(ROC3mVal, "ROC3m", 1.2);
+AddColumn(ROC6mVal, "ROC6m", 1.2);
+AddColumn(RS1dVal, "RS1d", 1.3);
+AddColumn(RS1wVal, "RS1w", 1.3);
+AddColumn(RS1mVal, "RS1m", 1.3);
+AddColumn(RS3mVal, "RS3m", 1.3);
+AddColumn(RS6mVal, "RS6m", 1.3);
+AddColumn(
+    IIf(
+        NOT IsNull(RS1dVal) AND NOT IsNull(RS1wVal)
+        AND NOT IsNull(RS1mVal) AND NOT IsNull(RS3mVal)
+        AND NOT IsNull(RS6mVal),
+        (5 * RS1dVal + 4 * RS1wVal + 3 * RS1mVal + 2 * RS3mVal + RS6mVal) / 15,
+        Null
+    ),
+    "Weighted RS Score",
+    1.3
+);
+AddColumn(IHSGCloseVal, "IHSG Close", 1.2);
+AddColumn(IHSGATR14PctVal, "IHSG ATR14 %", 1.2);
+AddColumn(IHSGROC1dVal, "IHSG ROC1d", 1.2);
+AddColumn(IHSGROC1wVal, "IHSG ROC1w", 1.2);
+AddColumn(IHSGROC1mVal, "IHSG ROC1m", 1.2);
+AddColumn(IHSGROC3mVal, "IHSG ROC3m", 1.2);
+AddColumn(IHSGROC6mVal, "IHSG ROC6m", 1.2);
+AddColumn(IHSGRS1dVal, "IHSG RS1d", 1.3);
+AddColumn(IHSGRS1wVal, "IHSG RS1w", 1.3);
+AddColumn(IHSGRS1mVal, "IHSG RS1m", 1.3);
+AddColumn(IHSGRS3mVal, "IHSG RS3m", 1.3);
+AddColumn(IHSGRS6mVal, "IHSG RS6m", 1.3);
+AddColumn(IHSGWeightedRSVal, "IHSG Weighted RS Score", 1.3);
+AddColumn(IIf(S1Val > 0 AND Abs(S1Val - Low52WVal) <= 0.005, 1, 0),
+          "Support1 52W Low", 1.0);
+
+_SECTION_END();

@@ -1,0 +1,476 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<AmiBroker-Analysis CompactMode="0">
+<General>
+<FormatVersion>1</FormatVersion>
+<Symbol>COMPOSITE</Symbol>
+<FormulaPath>D:\\Project Python\\ScalpingMonitor\\TechnicalDaily.afl</FormulaPath>
+<FormulaContent>_SECTION_BEGIN("Technical Daily");
+
+// ==========================================================
+// TECHNICAL DAILY EOD EXTRACTOR FOR MARKET DATABASE
+// Menghitung indikator teknikal harian lengkap untuk seluruh
+// saham IDX setelah pasar tutup.
+// ==========================================================
+
+// ==========================================================
+// 1. UNIVERSE FILTER
+// ==========================================================
+
+Ticker = Name();
+
+IsFourLetter = StrLen(Ticker) == 4;
+ExcludeX     = StrLeft(Ticker, 1) != "X";
+ExcludeIndex = Ticker != "ISSI" AND Ticker != "LQ45";
+
+Universe =
+    C &gt; 50
+    AND IsFourLetter
+    AND ExcludeX
+    AND ExcludeIndex;
+
+LastBar = BarIndex() == LastValue(BarIndex());
+Filter  = Universe AND LastBar;
+
+
+// ==========================================================
+// 2. PRICE &amp; VOLUME METRICS
+// ==========================================================
+
+OpenPrice     = O;
+HighPrice     = H;
+LowPrice      = L;
+ClosePrice    = C;
+VolumeVal     = V;
+DailyValue    = VolumeVal * ClosePrice;
+
+PreviousClose = Ref(ClosePrice, -1);
+TodayPct =
+    IIf(
+        PreviousClose &gt; 0,
+        (ClosePrice / PreviousClose - 1) * 100,
+        0
+    );
+
+
+// ==========================================================
+// 3. MOVING AVERAGES (MA 20, 50, 100, 200)
+// ==========================================================
+
+MA20Val  = MA(ClosePrice, 20);
+MA50Val  = MA(ClosePrice, 50);
+MA100Val = MA(ClosePrice, 100);
+MA200Val = MA(ClosePrice, 200);
+
+
+// ==========================================================
+// 4. SUPERTREND (ATR 10, Multiplier 3.0)
+// ==========================================================
+
+ST_Period = 10;
+ST_Mult   = 3.0;
+
+hl2 = (HighPrice + LowPrice) / 2;
+atrVal = ATR(ST_Period);
+
+upperBand = hl2 + (ST_Mult * atrVal);
+lowerBand = hl2 - (ST_Mult * atrVal);
+
+SuperTrendVal = 0;
+TrendDir      = 1;
+
+for (i = 1; i &lt; BarCount; i++)
+{
+    if (ClosePrice[i] &gt; upperBand[i-1])
+        TrendDir = 1;
+    else if (ClosePrice[i] &lt; lowerBand[i-1])
+        TrendDir = -1;
+    else
+    {
+        TrendDir = Nz(TrendDir, 1);
+        if (TrendDir == 1 AND lowerBand[i] &lt; lowerBand[i-1])
+            lowerBand[i] = lowerBand[i-1];
+        if (TrendDir == -1 AND upperBand[i] &gt; upperBand[i-1])
+            upperBand[i] = upperBand[i-1];
+    }
+    
+    if (TrendDir == 1)
+        SuperTrendVal[i] = lowerBand[i];
+    else
+        SuperTrendVal[i] = upperBand[i];
+}
+
+SupertrendDirVal = TrendDir;
+
+
+// ==========================================================
+// 5. PARABOLIC SAR
+// ==========================================================
+
+SARVal = SAR(0.02, 0.20);
+
+
+// ==========================================================
+// 6. CONFIRMED 6-BAR FRACTAL &amp; S/R LEVELS
+// ==========================================================
+
+ConfirmedFractalBar = BarIndex() &lt;= BarCount - 4;
+
+FractalHighBar =
+    ConfirmedFractalBar
+    AND H &gt; Ref(H, 1)
+    AND H &gt; Ref(H, 2)
+    AND H &gt;= Ref(H, -1)
+    AND H &gt;= Ref(H, -2)
+    AND H &gt;= Ref(H, -3);
+
+FractalLowBar =
+    ConfirmedFractalBar
+    AND L &lt; Ref(L, 1)
+    AND L &lt; Ref(L, 2)
+    AND L &lt;= Ref(L, -1)
+    AND L &lt;= Ref(L, -2)
+    AND L &lt;= Ref(L, -3);
+
+PriceNow = LastValue(ClosePrice);
+
+// Hitung Resistance R1 &amp; R2
+R1Val = 0;
+R2Val = 0;
+ResCount = 0;
+
+for (i = BarCount - 4; i &gt;= 0; i--)
+{
+    if (FractalHighBar[i] AND H[i] &gt; PriceNow)
+    {
+        CandRes = H[i];
+        Broken = 0;
+        for (j = i + 1; j &lt; BarCount; j++)
+        {
+            if (H[j] &gt; CandRes) { Broken = 1; break; }
+        }
+        if (Broken == 0)
+        {
+            ResCount++;
+            if (ResCount == 1) R1Val = CandRes;
+            else if (ResCount == 2) { R2Val = CandRes; break; }
+        }
+    }
+}
+
+// Hitung Support S1 &amp; S2
+S1Val = 0;
+S2Val = 0;
+SupCount = 0;
+
+for (i = BarCount - 4; i &gt;= 0; i--)
+{
+    if (FractalLowBar[i] AND L[i] &lt; PriceNow)
+    {
+        CandSup = L[i];
+        Broken = 0;
+        for (j = i + 1; j &lt; BarCount; j++)
+        {
+            if (L[j] &lt; CandSup) { Broken = 1; break; }
+        }
+        if (Broken == 0)
+        {
+            SupCount++;
+            if (SupCount == 1) S1Val = CandSup;
+            else if (SupCount == 2) { S2Val = CandSup; break; }
+        }
+    }
+}
+
+// 52-Week High &amp; Low
+High52WVal = HHV(H, 252);
+Low52WVal  = LLV(L, 252);
+
+// Latest Fractal Values
+LatestFractalHigh = ValueWhen(FractalHighBar, H, 1);
+LatestFractalLow  = ValueWhen(FractalLowBar, L, 1);
+
+// Chart Status
+ChartStatusStr = "BETWEEN FRACTALS";
+if (PriceNow &gt; LatestFractalHigh)
+    ChartStatusStr = "BULLISH BREAK";
+else if (PriceNow &lt; LatestFractalLow)
+    ChartStatusStr = "BEARISH BREAK";
+
+
+// ==========================================================
+// 7. OSCILLATORS &amp; VOLUME MA
+// ==========================================================
+
+RSI14Val = RSI(14);
+VMA20Val = MA(VolumeVal, 20);
+
+// Format Tanggal ISO (YYYY-MM-DD)
+DateStr = StrFormat("%04.0f-%02.0f-%02.0f", Year(), Month(), Day());
+
+
+// ==========================================================
+// 8. EXPLORATION COLUMNS
+// ==========================================================
+
+AddTextColumn(DateStr, "Date");
+AddTextColumn(Ticker, "Ticker");
+
+AddColumn(OpenPrice, "Open", 1.2);
+AddColumn(HighPrice, "High", 1.2);
+AddColumn(LowPrice, "Low", 1.2);
+AddColumn(ClosePrice, "Close", 1.2);
+AddColumn(VolumeVal, "Volume", 1.0);
+AddColumn(DailyValue, "Value", 1.0);
+AddColumn(TodayPct, "Today %", 1.2);
+
+AddColumn(MA20Val, "MA20", 1.2);
+AddColumn(MA50Val, "MA50", 1.2);
+AddColumn(MA100Val, "MA100", 1.2);
+AddColumn(MA200Val, "MA200", 1.2);
+
+AddColumn(SuperTrendVal, "Supertrend", 1.2);
+AddColumn(SupertrendDirVal, "SupertrendDir", 1.0);
+AddColumn(SARVal, "SAR", 1.2);
+
+AddColumn(S1Val, "S1", 1.2);
+AddColumn(S2Val, "S2", 1.2);
+AddColumn(R1Val, "R1", 1.2);
+AddColumn(R2Val, "R2", 1.2);
+
+AddColumn(High52WVal, "52W High", 1.2);
+AddColumn(Low52WVal, "52W Low", 1.2);
+AddColumn(LatestFractalHigh, "Fractal High", 1.2);
+AddColumn(LatestFractalLow, "Fractal Low", 1.2);
+AddTextColumn(ChartStatusStr, "Chart Status");
+
+AddColumn(RSI14Val, "RSI14", 1.2);
+AddColumn(VMA20Val, "VMA20", 1.0);
+
+_SECTION_END();
+</FormulaContent>
+<ApplyTo>0</ApplyTo>
+<RangeType>1</RangeType>
+<RangeAmount>1</RangeAmount>
+<FromDate>2026-09-29 00:00:00</FromDate>
+<ToDate>2026-09-29</ToDate>
+<SyncOnSelect>0</SyncOnSelect>
+<RunEvery>0</RunEvery>
+<RunEveryInterval>5min</RunEveryInterval>
+<IncludeFilter>
+<ExcludeMode>0</ExcludeMode>
+<OrSelection>0</OrSelection>
+<Favourite>0</Favourite>
+<Index>0</Index>
+<Type0>0</Type0>
+<Category0>-1</Category0>
+<Type1>1</Type1>
+<Category1>-1</Category1>
+<Type2>2</Type2>
+<Category2>-1</Category2>
+<Type3>3</Type3>
+<Category3>-1</Category3>
+<Type4>4</Type4>
+<Category4>-1</Category4>
+<Type5>5</Type5>
+<Category5>-1</Category5>
+<Type6>6</Type6>
+<Category6>-1</Category6>
+</IncludeFilter>
+<ExcludeFilter>
+<ExcludeMode>1</ExcludeMode>
+<OrSelection>0</OrSelection>
+<Favourite>0</Favourite>
+<Index>0</Index>
+<Type0>0</Type0>
+<Category0>-1</Category0>
+<Type1>1</Type1>
+<Category1>-1</Category1>
+<Type2>2</Type2>
+<Category2>-1</Category2>
+<Type3>3</Type3>
+<Category3>-1</Category3>
+<Type4>4</Type4>
+<Category4>-1</Category4>
+<Type5>5</Type5>
+<Category5>-1</Category5>
+<Type6>6</Type6>
+<Category6>-1</Category6>
+</ExcludeFilter>
+</General>
+<BacktestSettings>
+<InitialEquity>10000</InitialEquity>
+<TradeFlags>1</TradeFlags>
+<MaxLossStopMode>0</MaxLossStopMode>
+<MaxLossStopValue>0</MaxLossStopValue>
+<MaxLossStopAtStop>0</MaxLossStopAtStop>
+<ProfitStopMode>0</ProfitStopMode>
+<ProfitStopValue>0</ProfitStopValue>
+<ProfitStopAtStop>0</ProfitStopAtStop>
+<TrailingStopMode>0</TrailingStopMode>
+<TrailingStopPeriods>0</TrailingStopPeriods>
+<TrailingStopValue>0</TrailingStopValue>
+<TrailingStopAtStop>0</TrailingStopAtStop>
+<CommissionMode>0</CommissionMode>
+<CommissionValue>0</CommissionValue>
+<BuyPriceField>0</BuyPriceField>
+<BuyDelay>0</BuyDelay>
+<SellPriceField>0</SellPriceField>
+<SellDelay>0</SellDelay>
+<ShortPriceField>0</ShortPriceField>
+<ShortDelay>0</ShortDelay>
+<CoverPriceField>0</CoverPriceField>
+<CoverDelay>0</CoverDelay>
+<ReportSystemFormula>0</ReportSystemFormula>
+<ReportSystemSettings>0</ReportSystemSettings>
+<ReportOverallSummary>1</ReportOverallSummary>
+<ReportSummary>1</ReportSummary>
+<ReportTradeList>1</ReportTradeList>
+<LoadRemainingQuotes>1</LoadRemainingQuotes>
+<Periodicity>0</Periodicity>
+<InterestRate>0</InterestRate>
+<ReportOutPositions>1</ReportOutPositions>
+<UseConstantPriceArrays>0</UseConstantPriceArrays>
+<PointsOnlyTest>0</PointsOnlyTest>
+<AllowShrinkingPosition>0</AllowShrinkingPosition>
+<RangeType>1</RangeType>
+<RangeLength>0</RangeLength>
+<RangeFromDate>2026-09-29 00:00:00</RangeFromDate>
+<RangeToDate>2026-09-29</RangeToDate>
+<ApplyTo>0</ApplyTo>
+<FilterQty>2</FilterQty>
+<IncludeFilter>
+<ExcludeMode>0</ExcludeMode>
+<OrSelection>0</OrSelection>
+<Favourite>0</Favourite>
+<Index>0</Index>
+<Type0>0</Type0>
+<Category0>-1</Category0>
+<Type1>1</Type1>
+<Category1>-1</Category1>
+<Type2>2</Type2>
+<Category2>-1</Category2>
+<Type3>3</Type3>
+<Category3>-1</Category3>
+<Type4>4</Type4>
+<Category4>-1</Category4>
+<Type5>5</Type5>
+<Category5>-1</Category5>
+<Type6>6</Type6>
+<Category6>-1</Category6>
+</IncludeFilter>
+<ExcludeFilter>
+<ExcludeMode>1</ExcludeMode>
+<OrSelection>0</OrSelection>
+<Favourite>0</Favourite>
+<Index>0</Index>
+<Type0>0</Type0>
+<Category0>-1</Category0>
+<Type1>1</Type1>
+<Category1>-1</Category1>
+<Type2>2</Type2>
+<Category2>-1</Category2>
+<Type3>3</Type3>
+<Category3>-1</Category3>
+<Type4>4</Type4>
+<Category4>-1</Category4>
+<Type5>5</Type5>
+<Category5>-1</Category5>
+<Type6>6</Type6>
+<Category6>-1</Category6>
+</ExcludeFilter>
+<UseOptimizedEvaluation>0</UseOptimizedEvaluation>
+<BacktestRangeType>0</BacktestRangeType>
+<BacktestRangeLength>1</BacktestRangeLength>
+<BacktestRangeFromDate>Invalid DateTime.</BacktestRangeFromDate>
+<BacktestRangeToDate>Invalid DateTime.</BacktestRangeToDate>
+<MarginRequirement>100</MarginRequirement>
+<SameDayStops>0</SameDayStops>
+<RoundLotSize>0</RoundLotSize>
+<TickSize>0</TickSize>
+<DrawdownPriceField>0</DrawdownPriceField>
+<ReverseSignalForcesExit>1</ReverseSignalForcesExit>
+<NoDefaultColumns>0</NoDefaultColumns>
+<AllowSameBarExit>1</AllowSameBarExit>
+<ExtensiveOptimizationWarning>1</ExtensiveOptimizationWarning>
+<WaitForBackfill>0</WaitForBackfill>
+<MaxRanked>4</MaxRanked>
+<MaxTraded>4</MaxTraded>
+<MaxTracked>100</MaxTracked>
+<PortfolioReportMode>0</PortfolioReportMode>
+<MinShares>0.1</MinShares>
+<SharpeRiskFreeReturn>5</SharpeRiskFreeReturn>
+<PortfolioMode>0</PortfolioMode>
+<PriceBoundCheck>1</PriceBoundCheck>
+<AlignToReferenceSymbol>0</AlignToReferenceSymbol>
+<ReferenceSymbol>^DJI</ReferenceSymbol>
+<UPIRiskFreeReturn>5.4</UPIRiskFreeReturn>
+<NBarStopMode>0</NBarStopMode>
+<NBarStopValue>0</NBarStopValue>
+<NBarStopReentryDelay>0</NBarStopReentryDelay>
+<MaxLossStopReentryDelay>0</MaxLossStopReentryDelay>
+<ProfitStopReentryDelay>0</ProfitStopReentryDelay>
+<TrailingStopReentryDelay>0</TrailingStopReentryDelay>
+<AddFutureBars>0</AddFutureBars>
+<DistChartSpacing>5</DistChartSpacing>
+<ProfitDistribution>1</ProfitDistribution>
+<MAFEDistribution>1</MAFEDistribution>
+<IndividualDetailedReports>0</IndividualDetailedReports>
+<PortfolioReportTradeList>1</PortfolioReportTradeList>
+<LimitTradeSizeAsPctVol>10</LimitTradeSizeAsPctVol>
+<DisableSizeLimitWhenVolumeIsZero>1</DisableSizeLimitWhenVolumeIsZero>
+<UsePrevBarEquityForPosSizing>0</UsePrevBarEquityForPosSizing>
+<NBarStopHasPriority>0</NBarStopHasPriority>
+<UseCustomBacktestProc>0</UseCustomBacktestProc>
+<CustomBacktestProcFormulaPath/>
+<MinPosValue>0</MinPosValue>
+<MaxPosValue>0</MaxPosValue>
+<ChartInterval>86400</ChartInterval>
+<DisableRuinStop>0</DisableRuinStop>
+<OptTarget>CAR/MDD</OptTarget>
+<WFMode>0</WFMode>
+<GenerateReport>1</GenerateReport>
+<MaxLongPos>0</MaxLongPos>
+<MaxShortPos>0</MaxShortPos>
+<SeparateLongShortRank>0</SeparateLongShortRank>
+<TotalSymbolQty>1638</TotalSymbolQty>
+<EnableUserReportCharts>1</EnableUserReportCharts>
+<ChartWidth>800</ChartWidth>
+<ChartHeight>480</ChartHeight>
+<SettlementDelay>0</SettlementDelay>
+<PortfolioReportSystemFormula>1</PortfolioReportSystemFormula>
+<InterestRateSymbol/>
+<MarginRate>0</MarginRate>
+<IncludeBHStats>1</IncludeBHStats>
+<BHSymbol>^DJI</BHSymbol>
+<MCEnable>1</MCEnable>
+<MCRuns>1000</MCRuns>
+<MCPosSizeMethod>0</MCPosSizeMethod>
+<MCPosSizeShares>100</MCPosSizeShares>
+<MCPosSizeValue>1000</MCPosSizeValue>
+<MCPosSizePctEquity>5</MCPosSizePctEquity>
+<MCChartEquityCurves>1</MCChartEquityCurves>
+<MCStrawBroomLines>0</MCStrawBroomLines>
+<Scenario>0</Scenario>
+<MCChartEquityScale>0</MCChartEquityScale>
+<MCUseEquityChanges>0</MCUseEquityChanges>
+<MCLogScaleFinalEquity>0</MCLogScaleFinalEquity>
+<MCLogScaleDrawdown>0</MCLogScaleDrawdown>
+<MCNegativeDrawdown>1</MCNegativeDrawdown>
+<ISEnabled>1</ISEnabled>
+<ISStartDate>2000-01-01</ISStartDate>
+<ISEndDate>2004-01-01</ISEndDate>
+<ISLastDate>2018-01-01</ISLastDate>
+<ISStep>1</ISStep>
+<ISStepUnit>3</ISStepUnit>
+<ISAnchored>0</ISAnchored>
+<ISLastUsesToday>1</ISLastUsesToday>
+<OSEnabled>1</OSEnabled>
+<OSStartDate>2004-01-01</OSStartDate>
+<OSEndDate>2005-01-01</OSEndDate>
+<OSLastDate>2019-01-01</OSLastDate>
+<OSStep>1</OSStep>
+<OSStepUnit>3</OSStepUnit>
+<OSAnchored>0</OSAnchored>
+<OSLastUsesToday>1</OSLastUsesToday>
+</BacktestSettings>
+</AmiBroker-Analysis>

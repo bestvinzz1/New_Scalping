@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import zlib
 
 import pandas as pd
 
@@ -11,8 +12,8 @@ from services.position_metrics import calculate_position_metrics, safe_number
 LEGACY_DATABASE_FILE = DATABASE_FILE.parents[2] / "data" / "scalping.db"
 
 
-def _connection():
-    connection = sqlite3.connect(DATABASE_FILE, timeout=5)
+def _connection(database_file=DATABASE_FILE):
+    connection = sqlite3.connect(database_file, timeout=5)
     connection.row_factory = sqlite3.Row
     return connection
 
@@ -164,6 +165,55 @@ def load_latest_scan_entries():
         return {row["ticker"]: row["event_type"] for row in rows}
     finally:
         connection.close()
+
+
+def load_latest_scan_prices():
+    """Return prices from the latest full scan, including tickers no longer active."""
+    connection = _connection()
+    try:
+        rows = connection.execute("""
+            SELECT ticker, last_price
+            FROM scan_observations
+            WHERE scan_id = (SELECT MAX(id) FROM scan_runs)
+              AND is_today=1
+              AND last_price IS NOT NULL AND last_price > 0
+        """).fetchall()
+        return {
+            row["ticker"]: row["last_price"]
+            for row in rows
+        }
+    finally:
+        connection.close()
+
+
+def load_latest_scan_universe(database_file=DATABASE_FILE):
+    """Load every ticker and source row from the latest complete scan."""
+    connection = _connection(database_file)
+    try:
+        rows = connection.execute("""
+            SELECT ticker, row_json
+            FROM scan_observations
+            WHERE scan_id = (SELECT MAX(id) FROM scan_runs)
+              AND is_today=1
+            ORDER BY ticker
+        """).fetchall()
+    finally:
+        connection.close()
+
+    output = []
+    for record in rows:
+        try:
+            row_json = record["row_json"]
+            if isinstance(row_json, bytes):
+                row_json = zlib.decompress(row_json).decode("utf-8")
+            row = json.loads(row_json)
+        except (TypeError, ValueError, zlib.error, UnicodeDecodeError):
+            continue
+        if not isinstance(row, dict):
+            continue
+        row["Ticker"] = str(record["ticker"]).strip().upper()
+        output.append(row)
+    return pd.DataFrame(output)
 
 
 def load_recent_notifications(limit=30):
