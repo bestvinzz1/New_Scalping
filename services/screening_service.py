@@ -1,5 +1,25 @@
 
 from datetime import datetime
+from pathlib import Path
+
+from services.scalping_rules import compute_cmp_atr_ratio, compute_stk_atr_ratio
+
+
+MAX_TODAY_PERCENT = 8.0
+EXCLUDE_TICKERS_FILE = Path(__file__).resolve().parents[1] / "data" / "exclude_tickers.txt"
+
+
+def load_exclude_tickers(file_path=None):
+    """Load optional excluded tickers (e.g. FCA / 10% limit boards) from text file."""
+    path = Path(file_path or EXCLUDE_TICKERS_FILE)
+    if not path.exists():
+        return set()
+    excluded = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        cleaned = line.split("#", 1)[0].strip().upper()
+        if cleaned:
+            excluded.add(cleaned)
+    return excluded
 
 
 class ScreeningService:
@@ -56,43 +76,57 @@ class ScreeningService:
 
     @classmethod
     def entry_conditions(cls, row):
-        range_pct = cls.number(row, "Range %")
-        stock_pct = cls.number(row, "Stock Position %")
-        composite_pct = cls.number(row, "Composite %")
-        close_high = cls.is_close_high(row)
-
-        # Sesuai aturan screening: Range harus lebih dari 4%.
-        if range_pct <= 4:
+        atr_pct = cls.number(row, "Volatility ATR %", cls.number(row, "ATR14 %", 0.0))
+        if atr_pct < 4.0:
             return False
 
-        # Dynamic filter.
-        if composite_pct < 25:
-            return stock_pct > 75
+        stk_atr = compute_stk_atr_ratio(row)
+        cmp_atr = compute_cmp_atr_ratio(row)
+        if stk_atr is None or cmp_atr is None:
+            return False
 
-        if composite_pct < 50:
-            return stock_pct > 90
+        if cmp_atr < 0.25:
+            return stk_atr >= 0.375 - 1e-9
 
-        return close_high
+        return stk_atr >= (1.5 * cmp_atr) - 1e-9
 
     @staticmethod
-    def value_threshold():
+    def current_hhmmss():
         now = datetime.now().astimezone()
-        current_time = (
-            now.hour * 10000
-            + now.minute * 100
-            + now.second
-        )
+        return now.hour * 10000 + now.minute * 100 + now.second
 
-        # Sesi 1: 09:00 sampai 12:00.
+    @classmethod
+    def is_market_session(cls):
+        current_time = cls.current_hhmmss()
+        return (90000 <= current_time <= 120000) or (133000 <= current_time <= 161500)
+
+    @classmethod
+    def avg_value_13d(cls, row):
+        val = cls.number(row, "Avg Value 13D", 0.0)
+        if val <= 0:
+            val = cls.number(row, "Avg Value 30D", 0.0)
+        return val
+
+    @classmethod
+    def passes_value_13d(cls, row):
+        value = cls.value_of(row)
+        avg_13d = cls.avg_value_13d(row)
+        current_time = cls.current_hhmmss()
         if 90000 <= current_time <= 120000:
-            return 5_000_000_000
+            return value > 3_000_000_000 or (
+                value > 2_500_000_000 and avg_13d > 0 and value > avg_13d
+            )
+        if 133000 <= current_time <= 161500:
+            return value > 10_000_000_000 or (
+                value > 6_000_000_000 and avg_13d > 0 and value > avg_13d
+            )
+        return False
 
-        # Sesi 2: 13:00 sampai 16:15.
-        if 130000 <= current_time <= 161500:
-            return 10_000_000_000
-
-        # Di luar jam screening, jangan masukkan saham baru.
-        return float("inf")
+    @classmethod
+    def is_value_2x_13d(cls, row):
+        value = cls.value_of(row)
+        avg_13d = cls.avg_value_13d(row)
+        return avg_13d > 0 and value >= 2.0 * avg_13d
 
     @classmethod
     def value_of(cls, row):
@@ -122,7 +156,21 @@ class ScreeningService:
             for ticker in active_tickers
         }
 
-        threshold = self.value_threshold()
+        in_session = self.is_market_session()
+        excluded = load_exclude_tickers()
+
+        # Jika ada saham (mis. papan FCA/jam berbeda) yang membaca CMP(ATR)=0 dari AmiBroker,
+        # samakan Composite % dan CMP(ATR) dengan nilai pasar terbaru yang valid.
+        valid_cmp_rows = [
+            r for r in rows
+            if (compute_cmp_atr_ratio(r) or 0.0) > 0
+        ]
+        market_cmp_atr = None
+        market_comp_pct = None
+        if valid_cmp_rows:
+            sample_row = valid_cmp_rows[0]
+            market_cmp_atr = compute_cmp_atr_ratio(sample_row)
+            market_comp_pct = self.number(sample_row, "Composite %")
 
         state_rows = []
         close_high_rows = []
@@ -142,6 +190,10 @@ class ScreeningService:
 
             row = dict(source_row)
             row["Ticker"] = ticker
+            if market_cmp_atr is not None and (compute_cmp_atr_ratio(row) or 0.0) <= 0:
+                row["CMP(ATR)"] = market_cmp_atr
+                if market_comp_pct is not None and self.number(row, "Composite %") <= 0:
+                    row["Composite %"] = market_comp_pct
 
             is_active = ticker in active
             exit_signal = self.is_exit(row)
@@ -155,8 +207,13 @@ class ScreeningService:
 
                 continue
 
-            # Saham baru harus memenuhi seluruh filter.
-            value_ok = self.value_of(row) > threshold
+            if ticker in excluded:
+                continue
+
+            close_high = self.is_close_high(row)
+
+            # Saham baru harus memenuhi seluruh filter (Dynamic Candle + Value Sesi 1/2).
+            value_ok = in_session and self.passes_value_13d(row)
             entry_ok = self.entry_conditions(row) and value_ok
 
             # EXIT dari AFL tidak boleh membuat saham baru masuk.
@@ -166,7 +223,7 @@ class ScreeningService:
             state_rows.append(row)
             eligible_rows += 1
 
-            if self.is_close_high(row):
+            if close_high:
                 close_high_rows.append(row)
 
         self.last_stats = {

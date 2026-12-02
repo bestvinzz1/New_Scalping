@@ -3,6 +3,7 @@ import streamlit as st
 
 from app_pages.style_utils import style_signed_columns
 from services.dashboard_data import (
+    load_current_buy_list,
     load_current_positions,
     load_latest_scan,
     load_latest_scan_entries,
@@ -14,6 +15,11 @@ from services.position_metrics import DEFAULT_TABLE_COLUMNS, safe_number
 @st.cache_data(ttl=5, max_entries=4)
 def current_positions():
     return load_current_positions()
+
+
+@st.cache_data(ttl=5, max_entries=4)
+def current_buy_list():
+    return load_current_buy_list()
 
 
 @st.cache_data(ttl=5, max_entries=4)
@@ -117,6 +123,10 @@ def live_monitor():
         "Sinyal masuk": st.column_config.TextColumn("Sinyal masuk", pinned=True),
         "Ticker": st.column_config.TextColumn("Ticker", pinned=True),
         "Entry price": st.column_config.NumberColumn("Entry Price", format="%.2f"),
+        "Avg Price": st.column_config.NumberColumn("Avg Price", format="%.2f"),
+        "BUY": st.column_config.TextColumn("BUY"),
+        "BOW": st.column_config.TextColumn("BOW"),
+        "Warning": st.column_config.TextColumn("Warning"),
         "Last Price": st.column_config.NumberColumn("Last Price", format="%.2f"),
         "Return since entry (%)": st.column_config.NumberColumn("Return Since Entry (%)", format="%+.2f%%"),
         "Today (%)": st.column_config.NumberColumn("Today (%)", format="%+.2f%%"),
@@ -150,6 +160,32 @@ def live_monitor():
         )
 
     _render_position_summary(positions)
+
+    st.subheader("Buy List (Posisi Buy Aktif)")
+    buy_list_df, _ = current_buy_list()
+    if buy_list_df.empty:
+        st.info("Belum ada posisi aktif di Buy List.")
+    else:
+        styled_buy = style_signed_columns(buy_list_df, ["Return since buy (%)"])
+        st.dataframe(
+            styled_buy,
+            column_config={
+                "Ticker": st.column_config.TextColumn("Ticker", pinned=True),
+                "Buy price": st.column_config.NumberColumn("Buy Price", format="%.2f"),
+                "Last Price": st.column_config.NumberColumn("Last Price", format="%.2f"),
+                "Return since buy (%)": st.column_config.NumberColumn("Return (%)", format="%+.2f%%"),
+                "Highest": st.column_config.NumberColumn("Highest", format="%.2f"),
+                "Lowest": st.column_config.NumberColumn("Lowest", format="%.2f"),
+                "SL (-3%)": st.column_config.NumberColumn("SL (-3%)", format="%.2f"),
+                "Warning Sell (1/3)": st.column_config.NumberColumn("Warning Sell", format="%.2f"),
+                "Trailing Sell (1/2)": st.column_config.NumberColumn("Trailing Sell", format="%.2f"),
+                "Warning": st.column_config.TextColumn("Warning"),
+                "Buy time": st.column_config.TextColumn("Buy Time"),
+            },
+            hide_index=True,
+            width="stretch",
+            key="buy_list_active_table_v1",
+        )
 
 
 live_monitor()

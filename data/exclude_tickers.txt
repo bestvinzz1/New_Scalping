@@ -1,0 +1,5 @@
+# Daftar ticker yang di-exclude dari Scalping Filter (misalnya papan FCA / batas 10%).
+# Tulis satu ticker per baris, contoh:
+# IDEA
+# MANG
+# PACK

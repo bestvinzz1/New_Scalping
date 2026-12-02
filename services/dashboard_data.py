@@ -8,6 +8,13 @@ import pandas as pd
 
 from core.database import DATABASE_FILE
 from services.position_metrics import calculate_position_metrics, safe_number
+from services.scalping_rules import (
+    compute_avg_price,
+    compute_bow_buy_levels,
+    compute_cmp_atr_ratio,
+    compute_sell_levels,
+    compute_stk_atr_ratio,
+)
 
 LEGACY_DATABASE_FILE = DATABASE_FILE.parents[2] / "data" / "scalping.db"
 
@@ -40,6 +47,8 @@ def load_current_positions():
         record = connection.execute(
             "SELECT state_json, updated_at FROM scalping_state WHERE id=1"
         ).fetchone()
+    except sqlite3.OperationalError:
+        return pd.DataFrame(), None
     finally:
         connection.close()
 
@@ -93,10 +102,26 @@ def load_current_positions():
         else:
             value_bio = safe_number(row.get("Value (Bio)"))
 
+        avg_price = compute_avg_price(row)
+        high_price = safe_number(row.get("DEBUG Daily High", row.get("High")))
+        low_price = safe_number(row.get("DEBUG Daily Low", row.get("Low")))
+        bow_info = compute_bow_buy_levels(last, avg_price)
+        sell_info = compute_sell_levels(
+            last, high_price, low_price,
+            buy_price=entry, avg_price=avg_price,
+        )
+
         position = {
             "Ticker": ticker,
+            "Rank": safe_number(row.get("_market_value_rank")),
             "Entry price": entry,
             "Entry time": row.get("_entry_time"),
+            "Avg Price": avg_price,
+            "STK(ATR)": compute_stk_atr_ratio(row),
+            "CMP(ATR)": compute_cmp_atr_ratio(row),
+            "BUY": bow_info["buy_status"],
+            "BOW": bow_info["bow_range"],
+            "Warning": sell_info["warning_status"],
             "Support 1": support_1,
             "Support 2": support_2,
             "Distance to support (%)": (
@@ -113,11 +138,15 @@ def load_current_positions():
             "Return since entry (%)": return_pct,
             "Today (%)": safe_number(row.get("Today %")),
             "Value (Bio)": value_bio,
+            "Val / 13D (x)": safe_number(row.get("Value Ratio 13D", row.get("Value Ratio 30D"))),
             "Stock position (%)": safe_number(row.get("Stock Position %")),
             "Composite (%)": safe_number(row.get("Composite %")),
             "Volatility ATR (%)": volatility_atr_pct,
             "Range (%)": safe_number(row.get("Range %")),
             "Haka/Haki (%)": safe_number(row.get("Haka/Haki %")),
+            "Val 15m (%)": safe_number(row.get("_val_15m_pct", row.get("_vol_15m_pct"))),
+            "Delta Haka 15m": safe_number(row.get("_delta_haka_15m")),
+            "Haka Signal": row.get("_haka_signal") or "",
             "Stock 75%": safe_number(row.get("Stock 75%")),
             "Stock 90%": safe_number(row.get("Stock 90%")),
             "Stock 50%": safe_number(row.get("Stock 50%")),
@@ -133,8 +162,348 @@ def load_current_positions():
         output.append(position)
     frame = pd.DataFrame(output)
     if not frame.empty and "Value (Bio)" in frame:
-        frame = frame.sort_values("Value (Bio)", ascending=False, na_position="last")
+        frame = frame.sort_values("Value (Bio)", ascending=False, na_position="last").reset_index(drop=True)
+        if "Rank" not in frame or frame["Rank"].isna().all():
+            frame["Rank"] = range(1, len(frame) + 1)
+    elif not frame.empty:
+        if "Rank" not in frame or frame["Rank"].isna().all():
+            frame["Rank"] = range(1, len(frame) + 1)
     return frame, record["updated_at"]
+
+
+def load_current_buy_list():
+    """Load active Buy List positions from buy_list_state."""
+    connection = _connection()
+    try:
+        record = connection.execute(
+            "SELECT state_json, updated_at FROM buy_list_state WHERE id=1"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return pd.DataFrame(), None
+    finally:
+        connection.close()
+
+    if not record:
+        return pd.DataFrame(), None
+    try:
+        payload = json.loads(record["state_json"])
+    except (json.JSONDecodeError, TypeError):
+        return pd.DataFrame(), record["updated_at"]
+
+    rows = []
+    for ticker, item in payload.get("active_buys", {}).items():
+        buy_price = safe_number(item.get("buy_price"))
+        last_price = safe_number(item.get("last_price"))
+        return_pct = (
+            ((last_price / buy_price) - 1) * 100
+            if buy_price and last_price and buy_price > 0
+            else safe_number(item.get("return_pct"))
+        )
+        rows.append({
+            "Ticker": ticker,
+            "Buy price": buy_price,
+            "Highest": safe_number(item.get("highest_since_buy")),
+            "Lowest": safe_number(item.get("lowest_since_buy")),
+            "Last Price": last_price,
+            "Return since buy (%)": return_pct,
+            "Avg Price": safe_number(item.get("avg_price")),
+            "BOW": item.get("bow_range") or "-",
+            "SL (-3%)": safe_number(item.get("sl_price")),
+            "Warning Sell (1/3)": safe_number(item.get("warning_price")),
+            "Trailing Sell (1/2)": safe_number(item.get("trailing_price")),
+            "Warning": item.get("warning_status", "OK"),
+            "Buy time": item.get("buy_time", ""),
+        })
+    if not rows:
+        return pd.DataFrame(), record["updated_at"]
+    return pd.DataFrame(rows), record["updated_at"]
+
+
+def load_buy_sell_history(from_date=None, to_date=None, ticker=None, limit=2000):
+    """Load closed and open Buy-Sell trades from buy_sell_history."""
+    connection = _connection()
+    clauses = ["1=1"]
+    params = []
+    if from_date:
+        clauses.append("substr(buy_time, 1, 10) >= ?")
+        params.append(str(from_date))
+    if to_date:
+        clauses.append("substr(buy_time, 1, 10) <= ?")
+        params.append(str(to_date))
+    if ticker:
+        clauses.append("ticker = ?")
+        params.append(str(ticker).strip().upper())
+
+    sql = f"""
+        SELECT ticker, buy_time, buy_price, sell_time, sell_price, sell_reason,
+               return_pct, duration_seconds, outcome, highest_since_buy,
+               lowest_since_buy, highest_pct, lowest_pct, filter_entry_price,
+               entry_value_rank
+        FROM buy_sell_history
+        WHERE {' AND '.join(clauses)}
+        ORDER BY buy_time DESC, id DESC
+        LIMIT ?
+    """
+    params.append(int(limit))
+    try:
+        rows = connection.execute(sql, params).fetchall()
+    except sqlite3.OperationalError:
+        return pd.DataFrame()
+    finally:
+        connection.close()
+
+    if not rows:
+        return pd.DataFrame()
+
+    data = []
+    for r in rows:
+        dur_sec = safe_number(r["duration_seconds"])
+        data.append({
+            "Ticker": r["ticker"],
+            "Buy Time": r["buy_time"],
+            "Buy Price": safe_number(r["buy_price"]),
+            "Sell Time": r["sell_time"] or "OPEN",
+            "Sell Price": safe_number(r["sell_price"]),
+            "Sell Reason": r["sell_reason"] or "ACTIVE",
+            "Return (%)": safe_number(r["return_pct"]),
+            "Outcome": r["outcome"] or "OPEN",
+            "Highest": safe_number(r["highest_since_buy"]),
+            "Highest (%)": safe_number(r["highest_pct"]),
+            "Lowest": safe_number(r["lowest_since_buy"]),
+            "Lowest (%)": safe_number(r["lowest_pct"]),
+            "Durasi (menit)": round(dur_sec / 60.0, 1) if dur_sec is not None else None,
+            "Filter Entry": safe_number(r["filter_entry_price"]),
+            "Rank IHSG": safe_number(r["entry_value_rank"]),
+        })
+    return pd.DataFrame(data)
+
+
+
+def summarize_rank_buckets(df, rank_col="Rank IHSG", return_col="Return (%)", outcome_col="Outcome"):
+    """Group trades into Top 1-10, Top 11-20, Top 21-30, and Rank > 30 by IHSG Value Rank."""
+    buckets = [
+        ("Top 1 - 10", lambda r: 1 <= r <= 10),
+        ("Top 11 - 20", lambda r: 11 <= r <= 20),
+        ("Top 21 - 30", lambda r: 21 <= r <= 30),
+        ("Rank > 30", lambda r: r > 30),
+    ]
+    rows = []
+    if df.empty or rank_col not in df.columns:
+        return pd.DataFrame(columns=[
+            "Top Value IHSG", "Total", "Closed", "Win", "Loss",
+            "Winrate (%)", "Avg Return (%)", "Total Return (%)", "Profit Factor",
+        ])
+
+    work = df[df[rank_col].notna()].copy()
+    for label, pred in buckets:
+        sub = work[work[rank_col].map(lambda x: pred(int(x)) if safe_number(x) is not None else False)]
+        closed = sub[sub[outcome_col].isin(["WIN", "LOSS"])] if outcome_col in sub.columns else sub
+        wins = int((closed[outcome_col] == "WIN").sum()) if not closed.empty else 0
+        losses = int((closed[outcome_col] == "LOSS").sum()) if not closed.empty else 0
+        closed_cnt = len(closed)
+        rets = closed[return_col].dropna() if (not closed.empty and return_col in closed.columns) else pd.Series(dtype=float)
+        winrate = (wins / closed_cnt * 100.0) if closed_cnt else 0.0
+        avg_ret = float(rets.mean()) if not rets.empty else 0.0
+        tot_ret = float(rets.sum()) if not rets.empty else 0.0
+        gross_win = float(rets[rets > 0].sum()) if not rets.empty else 0.0
+        gross_loss = abs(float(rets[rets < 0].sum())) if not rets.empty else 0.0
+        pf = (gross_win / gross_loss) if gross_loss > 0 else (99.99 if gross_win > 0 else 0.0)
+        rows.append({
+            "Top Value IHSG": label,
+            "Total": len(sub),
+            "Closed": closed_cnt,
+            "Win": wins,
+            "Loss": losses,
+            "Winrate (%)": round(winrate, 1),
+            "Avg Return (%)": round(avg_ret, 2),
+            "Total Return (%)": round(tot_ret, 2),
+            "Profit Factor": round(pf, 2),
+        })
+    return pd.DataFrame(rows)
+
+
+def load_screener_episodes(from_date=None, to_date=None, ticker=None, limit=2000):
+    """Load Scalping Filter episodes from screener_history."""
+    connection = _connection()
+    clauses = ["1=1"]
+    params = []
+    if from_date:
+        clauses.append("substr(entry_time, 1, 10) >= ?")
+        params.append(str(from_date))
+    if to_date:
+        clauses.append("substr(entry_time, 1, 10) <= ?")
+        params.append(str(to_date))
+    if ticker:
+        clauses.append("ticker = ?")
+        params.append(str(ticker).strip().upper())
+
+    sql = f"""
+        SELECT ticker, entry_type, entry_time, entry_price, entry_value_bio,
+               entry_value_rank,
+               exit_time, exit_price, exit_reason, return_pct, duration_seconds,
+               outcome, highest_price, lowest_price, max_favorable_pct, max_adverse_pct
+        FROM screener_history
+        WHERE {' AND '.join(clauses)}
+        ORDER BY entry_time DESC, id DESC
+        LIMIT ?
+    """
+    params.append(int(limit))
+    try:
+        rows = connection.execute(sql, params).fetchall()
+    except sqlite3.OperationalError:
+        return pd.DataFrame()
+    finally:
+        connection.close()
+
+    if not rows:
+        return pd.DataFrame()
+
+    data = []
+    for r in rows:
+        dur_sec = safe_number(r["duration_seconds"])
+        data.append({
+            "Ticker": r["ticker"],
+            "Entry Type": r["entry_type"],
+            "Entry Time": r["entry_time"],
+            "Entry Price": safe_number(r["entry_price"]),
+            "Entry Value (Bio)": safe_number(r["entry_value_bio"]),
+            "Rank IHSG": safe_number(r["entry_value_rank"]),
+            "Exit Time": r["exit_time"] or "OPEN",
+            "Exit Price": safe_number(r["exit_price"]),
+            "Exit Reason": r["exit_reason"] or "ACTIVE",
+            "Return (%)": safe_number(r["return_pct"]),
+            "Outcome": r["outcome"] or "OPEN",
+            "Highest": safe_number(r["highest_price"]),
+            "Highest (%)": safe_number(r["max_favorable_pct"]),
+            "Lowest": safe_number(r["lowest_price"]),
+            "Lowest (%)": safe_number(r["max_adverse_pct"]),
+            "Durasi (menit)": round(dur_sec / 60.0, 1) if dur_sec is not None else None,
+        })
+    return pd.DataFrame(data)
+
+
+
+def summarize_rank_buckets(df, rank_col="Rank IHSG", return_col="Return (%)", outcome_col="Outcome"):
+    """Group trades into Top 1-10, Top 11-20, Top 21-30, and Rank > 30 by IHSG Value Rank."""
+    buckets = [
+        ("Top 1 - 10", lambda r: 1 <= r <= 10),
+        ("Top 11 - 20", lambda r: 11 <= r <= 20),
+        ("Top 21 - 30", lambda r: 21 <= r <= 30),
+        ("Rank > 30", lambda r: r > 30),
+    ]
+    rows = []
+    if df.empty or rank_col not in df.columns:
+        return pd.DataFrame(columns=[
+            "Top Value IHSG", "Total", "Closed", "Win", "Loss",
+            "Winrate (%)", "Avg Return (%)", "Total Return (%)", "Profit Factor",
+        ])
+
+    work = df[df[rank_col].notna()].copy()
+    for label, pred in buckets:
+        sub = work[work[rank_col].map(lambda x: pred(int(x)) if safe_number(x) is not None else False)]
+        closed = sub[sub[outcome_col].isin(["WIN", "LOSS"])] if outcome_col in sub.columns else sub
+        wins = int((closed[outcome_col] == "WIN").sum()) if not closed.empty else 0
+        losses = int((closed[outcome_col] == "LOSS").sum()) if not closed.empty else 0
+        closed_cnt = len(closed)
+        rets = closed[return_col].dropna() if (not closed.empty and return_col in closed.columns) else pd.Series(dtype=float)
+        winrate = (wins / closed_cnt * 100.0) if closed_cnt else 0.0
+        avg_ret = float(rets.mean()) if not rets.empty else 0.0
+        tot_ret = float(rets.sum()) if not rets.empty else 0.0
+        gross_win = float(rets[rets > 0].sum()) if not rets.empty else 0.0
+        gross_loss = abs(float(rets[rets < 0].sum())) if not rets.empty else 0.0
+        pf = (gross_win / gross_loss) if gross_loss > 0 else (99.99 if gross_win > 0 else 0.0)
+        rows.append({
+            "Top Value IHSG": label,
+            "Total": len(sub),
+            "Closed": closed_cnt,
+            "Win": wins,
+            "Loss": losses,
+            "Winrate (%)": round(winrate, 1),
+            "Avg Return (%)": round(avg_ret, 2),
+            "Total Return (%)": round(tot_ret, 2),
+            "Profit Factor": round(pf, 2),
+        })
+    return pd.DataFrame(rows)
+
+
+def load_haka_haki_events(limit=150):
+    """Load recent Haka/Haki spike events from haka_haki_events."""
+    connection = _connection()
+    try:
+        rows = connection.execute("""
+            SELECT event_time, ticker, signal_type, price, vol_15m_pct,
+                   delta_value_bio, haka_now, haka_prev, delta_haka, strength, in_buy_list
+            FROM haka_haki_events
+            ORDER BY id DESC
+            LIMIT ?
+        """, (int(limit),)).fetchall()
+    except sqlite3.OperationalError:
+        return pd.DataFrame()
+    finally:
+        connection.close()
+
+    if not rows:
+        return pd.DataFrame()
+
+    data = []
+    for r in rows:
+        data.append({
+            "Waktu": r["event_time"],
+            "Ticker": r["ticker"],
+            "Sinyal": r["signal_type"],
+            "Harga": safe_number(r["price"]),
+            "Val 15m (%)": safe_number(r["vol_15m_pct"]),
+            "ΔValue 15m (B)": safe_number(r["delta_value_bio"]),
+            "Haka Now (%)": safe_number(r["haka_now"]),
+            "Haka Prev (%)": safe_number(r["haka_prev"]),
+            "ΔHaka 15m (%)": safe_number(r["delta_haka"]),
+            "Buy List": "YA" if r["in_buy_list"] else "-",
+        })
+    return pd.DataFrame(data)
+
+
+
+def summarize_rank_buckets(df, rank_col="Rank IHSG", return_col="Return (%)", outcome_col="Outcome"):
+    """Group trades into Top 1-10, Top 11-20, Top 21-30, and Rank > 30 by IHSG Value Rank."""
+    buckets = [
+        ("Top 1 - 10", lambda r: 1 <= r <= 10),
+        ("Top 11 - 20", lambda r: 11 <= r <= 20),
+        ("Top 21 - 30", lambda r: 21 <= r <= 30),
+        ("Rank > 30", lambda r: r > 30),
+    ]
+    rows = []
+    if df.empty or rank_col not in df.columns:
+        return pd.DataFrame(columns=[
+            "Top Value IHSG", "Total", "Closed", "Win", "Loss",
+            "Winrate (%)", "Avg Return (%)", "Total Return (%)", "Profit Factor",
+        ])
+
+    work = df[df[rank_col].notna()].copy()
+    for label, pred in buckets:
+        sub = work[work[rank_col].map(lambda x: pred(int(x)) if safe_number(x) is not None else False)]
+        closed = sub[sub[outcome_col].isin(["WIN", "LOSS"])] if outcome_col in sub.columns else sub
+        wins = int((closed[outcome_col] == "WIN").sum()) if not closed.empty else 0
+        losses = int((closed[outcome_col] == "LOSS").sum()) if not closed.empty else 0
+        closed_cnt = len(closed)
+        rets = closed[return_col].dropna() if (not closed.empty and return_col in closed.columns) else pd.Series(dtype=float)
+        winrate = (wins / closed_cnt * 100.0) if closed_cnt else 0.0
+        avg_ret = float(rets.mean()) if not rets.empty else 0.0
+        tot_ret = float(rets.sum()) if not rets.empty else 0.0
+        gross_win = float(rets[rets > 0].sum()) if not rets.empty else 0.0
+        gross_loss = abs(float(rets[rets < 0].sum())) if not rets.empty else 0.0
+        pf = (gross_win / gross_loss) if gross_loss > 0 else (99.99 if gross_win > 0 else 0.0)
+        rows.append({
+            "Top Value IHSG": label,
+            "Total": len(sub),
+            "Closed": closed_cnt,
+            "Win": wins,
+            "Loss": losses,
+            "Winrate (%)": round(winrate, 1),
+            "Avg Return (%)": round(avg_ret, 2),
+            "Total Return (%)": round(tot_ret, 2),
+            "Profit Factor": round(pf, 2),
+        })
+    return pd.DataFrame(rows)
 
 
 def load_latest_scan():
@@ -146,6 +515,8 @@ def load_latest_scan():
             FROM scan_runs ORDER BY id DESC LIMIT 1
         """).fetchone()
         return dict(row) if row else None
+    except sqlite3.OperationalError:
+        return None
     finally:
         connection.close()
 
@@ -163,6 +534,8 @@ def load_latest_scan_entries():
             ORDER BY e.id
         """).fetchall()
         return {row["ticker"]: row["event_type"] for row in rows}
+    except sqlite3.OperationalError:
+        return {}
     finally:
         connection.close()
 
@@ -240,6 +613,8 @@ def load_recent_notifications(limit=30):
             LIMIT ?
         """, (limit,)).fetchall()
         return [dict(row) for row in latest]
+    except sqlite3.OperationalError:
+        return []
     finally:
         connection.close()
 
@@ -381,3 +756,45 @@ def load_observations(from_date, to_date):
         return [tuple(row) for row in rows]
     finally:
         connection.close()
+
+def summarize_rank_buckets(df, rank_col="Rank IHSG", return_col="Return (%)", outcome_col="Outcome"):
+    """Group trades into Top 1-10, Top 11-20, Top 21-30, and Rank > 30 by IHSG Value Rank."""
+    buckets = [
+        ("Top 1 - 10", lambda r: 1 <= r <= 10),
+        ("Top 11 - 20", lambda r: 11 <= r <= 20),
+        ("Top 21 - 30", lambda r: 21 <= r <= 30),
+        ("Rank > 30", lambda r: r > 30),
+    ]
+    rows = []
+    if df.empty or rank_col not in df.columns:
+        return pd.DataFrame(columns=[
+            "Top Value IHSG", "Total", "Closed", "Win", "Loss",
+            "Winrate (%)", "Avg Return (%)", "Total Return (%)", "Profit Factor",
+        ])
+
+    work = df[df[rank_col].notna()].copy()
+    for label, pred in buckets:
+        sub = work[work[rank_col].map(lambda x: pred(int(x)) if safe_number(x) is not None else False)]
+        closed = sub[sub[outcome_col].isin(["WIN", "LOSS"])] if outcome_col in sub.columns else sub
+        wins = int((closed[outcome_col] == "WIN").sum()) if not closed.empty else 0
+        losses = int((closed[outcome_col] == "LOSS").sum()) if not closed.empty else 0
+        closed_cnt = len(closed)
+        rets = closed[return_col].dropna() if (not closed.empty and return_col in closed.columns) else pd.Series(dtype=float)
+        winrate = (wins / closed_cnt * 100.0) if closed_cnt else 0.0
+        avg_ret = float(rets.mean()) if not rets.empty else 0.0
+        tot_ret = float(rets.sum()) if not rets.empty else 0.0
+        gross_win = float(rets[rets > 0].sum()) if not rets.empty else 0.0
+        gross_loss = abs(float(rets[rets < 0].sum())) if not rets.empty else 0.0
+        pf = (gross_win / gross_loss) if gross_loss > 0 else (99.99 if gross_win > 0 else 0.0)
+        rows.append({
+            "Top Value IHSG": label,
+            "Total": len(sub),
+            "Closed": closed_cnt,
+            "Win": wins,
+            "Loss": losses,
+            "Winrate (%)": round(winrate, 1),
+            "Avg Return (%)": round(avg_ret, 2),
+            "Total Return (%)": round(tot_ret, 2),
+            "Profit Factor": round(pf, 2),
+        })
+    return pd.DataFrame(rows)

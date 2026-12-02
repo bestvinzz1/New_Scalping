@@ -19,12 +19,16 @@ class StateEngine:
         # Saham yang pernah masuk sebelumnya
         self.seen_tickers = set()
 
+        # Saham yang sudah pernah RE-ENTRY (maksimal 1x per hari)
+        self.reentered_tickers = set()
+
     def reset(self):
         """
         Reset state filter scalping untuk sesi/hari baru atau saat pasar tutup.
         """
         self.previous_map.clear()
         self.seen_tickers.clear()
+        self.reentered_tickers.clear()
 
 
     # ========================================================
@@ -162,6 +166,8 @@ class StateEngine:
         return {
             "_entry_price": entry_price,
             "_entry_time": entry_time,
+            "_highest_since_entry": entry_price,
+            "_lowest_since_entry": entry_price,
         }
 
 
@@ -198,6 +204,22 @@ class StateEngine:
             "_entry_time",
             ""
         )
+
+        current_row["_category"] = (
+            previous_row.get("_category")
+            or current_row.get("_category")
+            or "Dynamic"
+        )
+
+        last_price = self._price(current_row)
+        prev_high = self._number(previous_row.get("_highest_since_entry"), current_row["_entry_price"])
+        prev_low = self._number(previous_row.get("_lowest_since_entry"), current_row["_entry_price"])
+        if last_price and last_price > 0:
+            current_row["_highest_since_entry"] = max(prev_high, last_price) if prev_high > 0 else last_price
+            current_row["_lowest_since_entry"] = min(prev_low, last_price) if prev_low > 0 else last_price
+        else:
+            current_row["_highest_since_entry"] = prev_high
+            current_row["_lowest_since_entry"] = prev_low
 
         return current_row
 
@@ -376,10 +398,13 @@ class StateEngine:
 
 
             # ------------------------------------------------
-            # RE-ENTRY
+            # RE-ENTRY (Maksimal 1x per hari/sesi)
             # ------------------------------------------------
 
             else:
+                if ticker in self.reentered_tickers:
+                    continue
+
                 entry_data = self._create_entry_data(
                     row
                 )
@@ -389,6 +414,7 @@ class StateEngine:
                 row[
                     "_event"
                 ] = "RE-ENTRY"
+                self.reentered_tickers.add(ticker)
 
                 re_entry.append(
                     row.copy()
@@ -572,3 +598,20 @@ class StateEngine:
             "re_entry": re_entry,
             "out": out
         }
+
+    def force_exit_tickers(self, tickers, latest_rows_by_ticker=None, reason="STOPLOSS_3PCT"):
+        """Remove tickers from active Scalping Filter List (e.g. when Stoploss -3% is hit)."""
+        latest_rows_by_ticker = latest_rows_by_ticker or {}
+        forced_out = []
+        for raw_ticker in tickers:
+            ticker = str(raw_ticker).strip().upper()
+            previous_row = self.previous_map.pop(ticker, None)
+            if previous_row is None:
+                continue
+            current_row = latest_rows_by_ticker.get(ticker, previous_row).copy()
+            current_row = self._keep_entry_data(current_row, previous_row)
+            current_row["_event_price"] = self._price(current_row)
+            current_row["_event"] = "OUT"
+            current_row["_exit_reason"] = reason
+            forced_out.append(current_row)
+        return forced_out

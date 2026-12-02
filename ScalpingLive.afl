@@ -42,13 +42,22 @@ Universe =
 
 
 // ==========================================================
-// 3. DAILY PRICE DATA
+// 3. DAILY PRICE DATA (END-OF-DAY DATABASE)
 // ==========================================================
 
 LastPrice = C;
 HighPrice = H;
 LowPrice = L;
+MedianPrice = (HighPrice + LowPrice) / 2;
 Volume = V;
+
+RawAvgPrice = OpenInt;
+AvgPrice =
+    IIf(
+        RawAvgPrice >= LowPrice AND RawAvgPrice <= HighPrice,
+        RawAvgPrice,
+        MedianPrice
+    );
 
 PreviousClose = Ref(C, -1);
 
@@ -65,8 +74,6 @@ RangePct =
         (HighPrice - LowPrice) / LowPrice * 100,
         0
     );
-
-RangeOK = RangePct >= 4;
 
 StockPositionPct =
     IIf(
@@ -93,9 +100,17 @@ ExitCondition = StockPositionPct < 50;
 // 5. COMPOSITE
 // ==========================================================
 
-CompositeClose = LastValue(Foreign(COMPOSITE_SYMBOL, "C"));
-CompositeHigh = LastValue(Foreign(COMPOSITE_SYMBOL, "H"));
-CompositeLow = LastValue(Foreign(COMPOSITE_SYMBOL, "L"));
+SetForeign(COMPOSITE_SYMBOL);
+CompositeCloseArr = C;
+CompositeHighArr = H;
+CompositeLowArr = L;
+CompositeATRArr = ATR(14);
+RestorePriceArrays();
+
+CompositeClose = LastValue(CompositeCloseArr);
+CompositeHigh = LastValue(CompositeHighArr);
+CompositeLow = LastValue(CompositeLowArr);
+CompositeATR14 = LastValue(CompositeATRArr);
 
 CompositeRange = CompositeHigh - CompositeLow;
 
@@ -107,15 +122,11 @@ CompositePct =
         0
     );
 
-DynamicCandleOK =
+K_ihsg =
     IIf(
-        CompositePct < 25,
-        StockPositionPct > 75,
-        IIf(
-            CompositePct < 50,
-            StockPositionPct > 90,
-            C == H
-        )
+        CompositeATR14 > 0,
+        (CompositeClose - CompositeLow) / CompositeATR14,
+        0
     );
 
 
@@ -134,6 +145,20 @@ ATR14Pct =
         0
     );
 
+K_stock =
+    IIf(
+        ATRArray > 0,
+        (LastPrice - LowPrice) / ATRArray,
+        0
+    );
+
+DynamicCandleOK =
+    IIf(
+        K_ihsg < 0.25,
+        K_stock >= 0.375,
+        CompositeATR14 > 0 AND K_stock >= (1.5 * K_ihsg)
+    );
+
 
 // ==========================================================
 // 7. LAST BAR AND SCREENING FLAGS
@@ -141,10 +166,22 @@ ATR14Pct =
 
 LastBar = BarIndex() == LastValue(BarIndex());
 
+DailyValue = AvgPrice * Volume;
+AvgValue13D = Nz(Ref(MA(DailyValue, 13), -1));
+ValueRatio13D = IIf(AvgValue13D > 0, DailyValue / AvgValue13D, 0);
+NowTime = Now(4);
+ValueOK_S1 = (DailyValue > 3000000000) OR (DailyValue > 2500000000 AND AvgValue13D > 0 AND DailyValue > AvgValue13D);
+ValueOK_S2 = (DailyValue > 10000000000) OR (DailyValue > 6000000000 AND AvgValue13D > 0 AND DailyValue > AvgValue13D);
+ValueOK = IIf(NowTime >= 133000 AND NowTime <= 161500, ValueOK_S2, ValueOK_S1);
+Value2X = AvgValue13D > 0 AND DailyValue >= (2 * AvgValue13D);
+
+ATRFilterOK = ATR14Pct >= 4;
+
 ScreenCondition =
     Universe
     AND LastBar
-    AND RangeOK
+    AND ValueOK
+    AND ATRFilterOK
     AND DynamicCandleOK;
 
 ExitSignal =
@@ -475,21 +512,27 @@ ChartStatusArray[BarCount - 1] =
 Filter = Universe AND LastBar;
 
 AddColumn(LastPrice, "Last Price", 1.2);
+AddColumn(AvgPrice, "Avg Price", 1.2);
 AddColumn(TodayPct, "Today %", 1.2);
 AddColumn(ATR14Pct, "Volatility ATR %", 1.2);
 AddColumn(HakaHakiPct, "Haka/Haki %", 1.2);
 AddColumn(RangePct, "Range %", 1.2);
 AddColumn(StockPositionPct, "Stock Position %", 1.2);
 AddColumn(CompositePct, "Composite %", 1.2);
+AddColumn(K_stock, "STK(ATR)", 1.2);
+AddColumn(K_ihsg, "CMP(ATR)", 1.2);
 AddColumn(Stock75, "Stock 75%", 1.2);
 AddColumn(Stock90, "Stock 90%", 1.2);
 AddColumn(Stock50, "Stock 50%", 1.2);
-AddColumn(HighPrice * Volume, "Value", 1.2);
+AddColumn(DailyValue, "Value", 1.2);
+AddColumn(AvgValue13D, "Avg Value 13D", 1.0);
+AddColumn(ValueRatio13D, "Value Ratio 13D", 1.2);
+AddColumn(IIf(Value2X, 1, 0), "Value 2X?", 1.0);
 
 AddColumn(IIf(ExitSignal, 1, 0), "EXIT", 1.0);
 AddColumn(IIf(Alert, 1, 0), "ALERT Close=High", 1.0);
 
-AddColumn(IIf(RangeOK, 1, 0), "Range >=4%?", 1.0);
+AddColumn(IIf(ValueOK, 1, 0), "Value OK?", 1.0);
 AddColumn(IIf(DynamicCandleOK, 1, 0), "Dynamic OK?", 1.0);
 
 AddColumn(LastPrice, "DEBUG Last Price", 1.2);
@@ -554,7 +597,6 @@ AddMultiTextColumn(
 
 // ==========================================================
 // 19. V3 TECHNICAL SNAPSHOT - ADDITIVE OUTPUTS
-// Existing scan filters and output columns above remain unchanged.
 // ==========================================================
 
 V3ATR14 = ATR(14);

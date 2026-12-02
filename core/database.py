@@ -277,6 +277,7 @@ def initialize_database(database_file=None):
         )
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_scan_runs_time ON scan_runs(scan_time)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_scan_runs_trade_date ON scan_runs(trade_date)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_scan_observations_run ON scan_observations(scan_id)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_scan_observations_ticker ON scan_observations(ticker, scan_id)")
 
@@ -285,7 +286,88 @@ def initialize_database(database_file=None):
     _ensure_column(connection, "screener_history", "exit_scan_id", "INTEGER")
     _ensure_column(connection, "screener_history", "max_favorable_pct", "REAL")
     _ensure_column(connection, "screener_history", "max_adverse_pct", "REAL")
+    _ensure_column(connection, "screener_history", "highest_price", "REAL")
+    _ensure_column(connection, "screener_history", "lowest_price", "REAL")
 
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS buy_list_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            state_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS buy_sell_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticker TEXT NOT NULL,
+            buy_time TEXT NOT NULL,
+            buy_price REAL,
+            sell_time TEXT,
+            sell_price REAL,
+            sell_reason TEXT,
+            return_pct REAL,
+            duration_seconds REAL,
+            outcome TEXT,
+            highest_since_buy REAL,
+            lowest_since_buy REAL,
+            highest_pct REAL,
+            lowest_pct REAL,
+            filter_entry_price REAL,
+            filter_entry_time TEXT,
+            buy_scan_id INTEGER,
+            sell_scan_id INTEGER
+        )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_buy_sell_history_ticker_time
+        ON buy_sell_history(ticker, buy_time)
+    """)
+    _ensure_column(connection, "buy_sell_history", "entry_value_rank", "INTEGER")
+    _ensure_column(connection, "screener_history", "entry_value_rank", "INTEGER")
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS haka_haki_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_time TEXT NOT NULL,
+            ticker TEXT NOT NULL,
+            signal_type TEXT NOT NULL,
+            price REAL,
+            vol_15m_pct REAL,
+            delta_value_bio REAL,
+            haka_now REAL,
+            haka_prev REAL,
+            delta_haka REAL,
+            in_buy_list INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_haka_haki_events_time
+        ON haka_haki_events(event_time, ticker)
+    """)
+    _ensure_column(connection, "haka_haki_events", "strength", "TEXT")
+    _ensure_column(connection, "haka_haki_events", "haka_val_15m_bio", "REAL")
+    _ensure_column(connection, "haka_haki_events", "haki_val_15m_bio", "REAL")
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS intraday_5m_bars (
+            trade_date TEXT NOT NULL,
+            bar_slot TEXT NOT NULL,
+            ticker TEXT NOT NULL,
+            bar_lot REAL NOT NULL DEFAULT 0,
+            bar_value REAL NOT NULL DEFAULT 0,
+            open_price REAL,
+            close_price REAL,
+            cum_volume REAL,
+            cum_value REAL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (trade_date, bar_slot, ticker)
+        )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_intraday_5m_bars_ticker_date
+        ON intraday_5m_bars(ticker, trade_date, bar_slot)
+    """)
 
     connection.commit()
     connection.close()
@@ -465,12 +547,13 @@ def save_scan_snapshot(
 # SAVE / LOAD SCALPING STATE
 # ============================================================
 
-def save_scalping_state(previous_map, seen_tickers):
+def save_scalping_state(previous_map, seen_tickers, reentered_tickers=None):
     import json
 
     state_data = {
         "previous_map": previous_map,
         "seen_tickers": sorted(seen_tickers),
+        "reentered_tickers": sorted(reentered_tickers or ()),
     }
 
     state_json = json.dumps(
@@ -553,6 +636,119 @@ def clear_scalping_state():
         connection.close()
 
 
+
+
+def save_intraday_5m_bars(bars, database_file=None):
+    if not bars:
+        return 0
+    connection = get_connection(database_file)
+    try:
+        rows = [
+            (
+                b.get("trade_date"),
+                b.get("bar_slot"),
+                b.get("ticker"),
+                float(b.get("bar_lot") or 0.0),
+                float(b.get("bar_value") or 0.0),
+                b.get("open_price"),
+                b.get("close_price"),
+                b.get("cum_volume"),
+                b.get("cum_value"),
+                b.get("updated_at") or datetime.now().astimezone().isoformat(timespec="seconds"),
+            )
+            for b in bars
+            if b.get("trade_date") and b.get("bar_slot") and b.get("ticker")
+        ]
+        if rows:
+            connection.executemany("""
+                INSERT INTO intraday_5m_bars
+                (trade_date, bar_slot, ticker, bar_lot, bar_value, open_price, close_price, cum_volume, cum_value, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trade_date, bar_slot, ticker) DO UPDATE SET
+                    bar_lot = excluded.bar_lot,
+                    bar_value = excluded.bar_value,
+                    open_price = excluded.open_price,
+                    close_price = excluded.close_price,
+                    cum_volume = excluded.cum_volume,
+                    cum_value = excluded.cum_value,
+                    updated_at = excluded.updated_at
+            """, rows)
+            connection.commit()
+        return len(rows)
+    finally:
+        connection.close()
+
+
+def load_recent_5m_bars(days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(days),),
+            ).fetchall()
+        ]
+        if not dates:
+            return []
+        placeholders = ",".join("?" for _ in dates)
+        rows = connection.execute(
+            f"""
+            SELECT trade_date, bar_slot, ticker, bar_lot, bar_value,
+                   open_price, close_price, cum_volume, cum_value, updated_at
+            FROM intraday_5m_bars
+            WHERE trade_date IN ({placeholders})
+            ORDER BY trade_date ASC, bar_slot ASC
+            """,
+            dates,
+        ).fetchall()
+        return [
+            {
+                "trade_date": r[0],
+                "bar_slot": r[1],
+                "ticker": r[2],
+                "bar_lot": r[3],
+                "bar_value": r[4],
+                "open_price": r[5],
+                "close_price": r[6],
+                "cum_volume": r[7],
+                "cum_value": r[8],
+                "updated_at": r[9],
+            }
+            for r in rows
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
+
+
+def prune_intraday_5m_bars(keep_days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        keep_dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(keep_days),),
+            ).fetchall()
+        ]
+        if not keep_dates:
+            return 0
+        placeholders = ",".join("?" for _ in keep_dates)
+        deleted = connection.execute(
+            f"DELETE FROM intraday_5m_bars WHERE trade_date NOT IN ({placeholders})",
+            keep_dates,
+        ).rowcount
+        if deleted:
+            connection.commit()
+        return deleted
+    except sqlite3.OperationalError:
+        return 0
+    finally:
+        connection.close()
+
+
 def load_scalping_state(now_dt=None):
     import json
 
@@ -569,7 +765,7 @@ def load_scalping_state(now_dt=None):
         connection.close()
 
     if not row:
-        return {}, set()
+        return {}, set(), set()
 
     try:
         state_json, updated_at = row
@@ -579,7 +775,7 @@ def load_scalping_state(now_dt=None):
                 f"INFO: Cache scalping dari {updated_at} telah di-reset (bukan hari ini atau waktu komputer sudah lewat 16.15)."
             )
             clear_scalping_state()
-            return {}, set()
+            return {}, set(), set()
 
         state_data = json.loads(state_json)
 
@@ -591,7 +787,11 @@ def load_scalping_state(now_dt=None):
             state_data.get("seen_tickers", [])
         )
 
-        return previous_map, seen_tickers
+        reentered_tickers = set(
+            state_data.get("reentered_tickers", [])
+        )
+
+        return previous_map, seen_tickers, reentered_tickers
 
     except (json.JSONDecodeError, TypeError, AttributeError):
         clear_scalping_state()
@@ -599,7 +799,7 @@ def load_scalping_state(now_dt=None):
             "WARNING: Cache Scalping State tidak dapat dibaca. "
             "State dimulai dari kosong."
         )
-        return {}, set()
+        return {}, set(), set()
 
 
 
@@ -825,12 +1025,13 @@ def save_events(events, scan_id=None):
                 connection.execute("""
                     INSERT INTO screener_history
                     (ticker, entry_type, entry_time, entry_price, entry_rank,
-                     entry_value_bio, entry_scan_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                     entry_value_rank, entry_value_bio, entry_scan_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     ticker, event_type, entry_time,
                     _number(event.get("_event_price")) or _number(event.get("Last Price")) or _number(event.get("Close")),
                     _number(event.get("_rank")),
+                    _number(event.get("_market_value_rank")),
                     _number(event.get("Value")) / 1_000_000_000 if _number(event.get("Value")) is not None else _number(event.get("Value (Bio)")),
                     scan_id,
                 ))
@@ -850,6 +1051,10 @@ def save_events(events, scan_id=None):
             if open_episode:
                 episode_id, entry_time, entry_price = open_episode
                 return_pct = ((exit_price / entry_price) - 1) * 100 if entry_price and exit_price else None
+                highest_price = _number(event.get("_highest_since_entry")) or exit_price
+                lowest_price = _number(event.get("_lowest_since_entry")) or exit_price
+                max_fav = ((highest_price / entry_price) - 1) * 100 if entry_price and highest_price else None
+                max_adv = ((lowest_price / entry_price) - 1) * 100 if entry_price and lowest_price else None
                 try:
                     duration = (datetime.fromisoformat(exit_time) - datetime.fromisoformat(entry_time)).total_seconds()
                 except (ValueError, TypeError):
@@ -857,8 +1062,15 @@ def save_events(events, scan_id=None):
                 outcome = "WIN" if return_pct is not None and return_pct > 0 else "LOSS" if return_pct is not None else None
                 connection.execute("""
                     UPDATE screener_history SET exit_time=?, exit_price=?, exit_reason=?,
-                    return_pct=?, duration_seconds=?, outcome=?, exit_scan_id=? WHERE id=?
-                """, (exit_time, exit_price, event.get("_exit_reason", "EXIT=1"), return_pct, duration, outcome, scan_id, episode_id))
+                    return_pct=?, duration_seconds=?, outcome=?, exit_scan_id=?,
+                    highest_price=?, lowest_price=?, max_favorable_pct=?, max_adverse_pct=?
+                    WHERE id=?
+                """, (
+                    exit_time, exit_price, event.get("_exit_reason", "EXIT=1"),
+                    return_pct, duration, outcome, scan_id,
+                    highest_price, lowest_price, max_fav, max_adv,
+                    episode_id,
+                ))
             else:
                 # Entry may predate this history feature; retain the OUT for visibility.
                 entry_time = event.get("_entry_time") or exit_time
@@ -879,6 +1091,119 @@ def save_events(events, scan_id=None):
                       exit_time, exit_price, event.get("_exit_reason", "EXIT=1"), return_pct, duration, outcome, scan_id))
 
         connection.commit()
+    finally:
+        connection.close()
+
+
+
+
+def save_intraday_5m_bars(bars, database_file=None):
+    if not bars:
+        return 0
+    connection = get_connection(database_file)
+    try:
+        rows = [
+            (
+                b.get("trade_date"),
+                b.get("bar_slot"),
+                b.get("ticker"),
+                float(b.get("bar_lot") or 0.0),
+                float(b.get("bar_value") or 0.0),
+                b.get("open_price"),
+                b.get("close_price"),
+                b.get("cum_volume"),
+                b.get("cum_value"),
+                b.get("updated_at") or datetime.now().astimezone().isoformat(timespec="seconds"),
+            )
+            for b in bars
+            if b.get("trade_date") and b.get("bar_slot") and b.get("ticker")
+        ]
+        if rows:
+            connection.executemany("""
+                INSERT INTO intraday_5m_bars
+                (trade_date, bar_slot, ticker, bar_lot, bar_value, open_price, close_price, cum_volume, cum_value, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trade_date, bar_slot, ticker) DO UPDATE SET
+                    bar_lot = excluded.bar_lot,
+                    bar_value = excluded.bar_value,
+                    open_price = excluded.open_price,
+                    close_price = excluded.close_price,
+                    cum_volume = excluded.cum_volume,
+                    cum_value = excluded.cum_value,
+                    updated_at = excluded.updated_at
+            """, rows)
+            connection.commit()
+        return len(rows)
+    finally:
+        connection.close()
+
+
+def load_recent_5m_bars(days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(days),),
+            ).fetchall()
+        ]
+        if not dates:
+            return []
+        placeholders = ",".join("?" for _ in dates)
+        rows = connection.execute(
+            f"""
+            SELECT trade_date, bar_slot, ticker, bar_lot, bar_value,
+                   open_price, close_price, cum_volume, cum_value, updated_at
+            FROM intraday_5m_bars
+            WHERE trade_date IN ({placeholders})
+            ORDER BY trade_date ASC, bar_slot ASC
+            """,
+            dates,
+        ).fetchall()
+        return [
+            {
+                "trade_date": r[0],
+                "bar_slot": r[1],
+                "ticker": r[2],
+                "bar_lot": r[3],
+                "bar_value": r[4],
+                "open_price": r[5],
+                "close_price": r[6],
+                "cum_volume": r[7],
+                "cum_value": r[8],
+                "updated_at": r[9],
+            }
+            for r in rows
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
+
+
+def prune_intraday_5m_bars(keep_days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        keep_dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(keep_days),),
+            ).fetchall()
+        ]
+        if not keep_dates:
+            return 0
+        placeholders = ",".join("?" for _ in keep_dates)
+        deleted = connection.execute(
+            f"DELETE FROM intraday_5m_bars WHERE trade_date NOT IN ({placeholders})",
+            keep_dates,
+        ).rowcount
+        if deleted:
+            connection.commit()
+        return deleted
+    except sqlite3.OperationalError:
+        return 0
     finally:
         connection.close()
 
@@ -949,6 +1274,10 @@ def close_session_episodes(active_map, exit_time=None):
             ) if value is not None and value > 0), None)
             episode_id, entry_time, entry_price = episode
             return_pct = ((exit_price / entry_price) - 1) * 100 if exit_price and entry_price else None
+            highest_price = _number(row.get("_highest_since_entry")) or exit_price
+            lowest_price = _number(row.get("_lowest_since_entry")) or exit_price
+            max_fav = ((highest_price / entry_price) - 1) * 100 if entry_price and highest_price else None
+            max_adv = ((lowest_price / entry_price) - 1) * 100 if entry_price and lowest_price else None
             try:
                 duration = (exit_dt - datetime.fromisoformat(entry_time)).total_seconds()
             except (TypeError, ValueError):
@@ -957,13 +1286,130 @@ def close_session_episodes(active_map, exit_time=None):
             connection.execute("""
                 UPDATE screener_history
                 SET exit_time=?, exit_price=?, exit_reason='SESSION_END',
-                    return_pct=?, duration_seconds=?, outcome=?
+                    return_pct=?, duration_seconds=?, outcome=?,
+                    highest_price=?, lowest_price=?, max_favorable_pct=?, max_adverse_pct=?
                 WHERE id=?
-            """, (exit_iso, exit_price, return_pct, duration, outcome, episode_id))
+            """, (
+                exit_iso, exit_price, return_pct, duration, outcome,
+                highest_price, lowest_price, max_fav, max_adv, episode_id,
+            ))
             closed += 1
 
         if closed:
             connection.commit()
+    finally:
+        connection.close()
+
+
+
+
+def save_intraday_5m_bars(bars, database_file=None):
+    if not bars:
+        return 0
+    connection = get_connection(database_file)
+    try:
+        rows = [
+            (
+                b.get("trade_date"),
+                b.get("bar_slot"),
+                b.get("ticker"),
+                float(b.get("bar_lot") or 0.0),
+                float(b.get("bar_value") or 0.0),
+                b.get("open_price"),
+                b.get("close_price"),
+                b.get("cum_volume"),
+                b.get("cum_value"),
+                b.get("updated_at") or datetime.now().astimezone().isoformat(timespec="seconds"),
+            )
+            for b in bars
+            if b.get("trade_date") and b.get("bar_slot") and b.get("ticker")
+        ]
+        if rows:
+            connection.executemany("""
+                INSERT INTO intraday_5m_bars
+                (trade_date, bar_slot, ticker, bar_lot, bar_value, open_price, close_price, cum_volume, cum_value, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trade_date, bar_slot, ticker) DO UPDATE SET
+                    bar_lot = excluded.bar_lot,
+                    bar_value = excluded.bar_value,
+                    open_price = excluded.open_price,
+                    close_price = excluded.close_price,
+                    cum_volume = excluded.cum_volume,
+                    cum_value = excluded.cum_value,
+                    updated_at = excluded.updated_at
+            """, rows)
+            connection.commit()
+        return len(rows)
+    finally:
+        connection.close()
+
+
+def load_recent_5m_bars(days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(days),),
+            ).fetchall()
+        ]
+        if not dates:
+            return []
+        placeholders = ",".join("?" for _ in dates)
+        rows = connection.execute(
+            f"""
+            SELECT trade_date, bar_slot, ticker, bar_lot, bar_value,
+                   open_price, close_price, cum_volume, cum_value, updated_at
+            FROM intraday_5m_bars
+            WHERE trade_date IN ({placeholders})
+            ORDER BY trade_date ASC, bar_slot ASC
+            """,
+            dates,
+        ).fetchall()
+        return [
+            {
+                "trade_date": r[0],
+                "bar_slot": r[1],
+                "ticker": r[2],
+                "bar_lot": r[3],
+                "bar_value": r[4],
+                "open_price": r[5],
+                "close_price": r[6],
+                "cum_volume": r[7],
+                "cum_value": r[8],
+                "updated_at": r[9],
+            }
+            for r in rows
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
+
+
+def prune_intraday_5m_bars(keep_days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        keep_dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(keep_days),),
+            ).fetchall()
+        ]
+        if not keep_dates:
+            return 0
+        placeholders = ",".join("?" for _ in keep_dates)
+        deleted = connection.execute(
+            f"DELETE FROM intraday_5m_bars WHERE trade_date NOT IN ({placeholders})",
+            keep_dates,
+        ).rowcount
+        if deleted:
+            connection.commit()
+        return deleted
+    except sqlite3.OperationalError:
+        return 0
     finally:
         connection.close()
 
@@ -1035,6 +1481,119 @@ def backfill_screener_history_from_signal_events(database_file=None):
             (migration_key, datetime.now().astimezone().isoformat(timespec="seconds")),
         )
         connection.commit()
+    finally:
+        connection.close()
+
+
+
+
+def save_intraday_5m_bars(bars, database_file=None):
+    if not bars:
+        return 0
+    connection = get_connection(database_file)
+    try:
+        rows = [
+            (
+                b.get("trade_date"),
+                b.get("bar_slot"),
+                b.get("ticker"),
+                float(b.get("bar_lot") or 0.0),
+                float(b.get("bar_value") or 0.0),
+                b.get("open_price"),
+                b.get("close_price"),
+                b.get("cum_volume"),
+                b.get("cum_value"),
+                b.get("updated_at") or datetime.now().astimezone().isoformat(timespec="seconds"),
+            )
+            for b in bars
+            if b.get("trade_date") and b.get("bar_slot") and b.get("ticker")
+        ]
+        if rows:
+            connection.executemany("""
+                INSERT INTO intraday_5m_bars
+                (trade_date, bar_slot, ticker, bar_lot, bar_value, open_price, close_price, cum_volume, cum_value, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trade_date, bar_slot, ticker) DO UPDATE SET
+                    bar_lot = excluded.bar_lot,
+                    bar_value = excluded.bar_value,
+                    open_price = excluded.open_price,
+                    close_price = excluded.close_price,
+                    cum_volume = excluded.cum_volume,
+                    cum_value = excluded.cum_value,
+                    updated_at = excluded.updated_at
+            """, rows)
+            connection.commit()
+        return len(rows)
+    finally:
+        connection.close()
+
+
+def load_recent_5m_bars(days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(days),),
+            ).fetchall()
+        ]
+        if not dates:
+            return []
+        placeholders = ",".join("?" for _ in dates)
+        rows = connection.execute(
+            f"""
+            SELECT trade_date, bar_slot, ticker, bar_lot, bar_value,
+                   open_price, close_price, cum_volume, cum_value, updated_at
+            FROM intraday_5m_bars
+            WHERE trade_date IN ({placeholders})
+            ORDER BY trade_date ASC, bar_slot ASC
+            """,
+            dates,
+        ).fetchall()
+        return [
+            {
+                "trade_date": r[0],
+                "bar_slot": r[1],
+                "ticker": r[2],
+                "bar_lot": r[3],
+                "bar_value": r[4],
+                "open_price": r[5],
+                "close_price": r[6],
+                "cum_volume": r[7],
+                "cum_value": r[8],
+                "updated_at": r[9],
+            }
+            for r in rows
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
+
+
+def prune_intraday_5m_bars(keep_days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        keep_dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(keep_days),),
+            ).fetchall()
+        ]
+        if not keep_dates:
+            return 0
+        placeholders = ",".join("?" for _ in keep_dates)
+        deleted = connection.execute(
+            f"DELETE FROM intraday_5m_bars WHERE trade_date NOT IN ({placeholders})",
+            keep_dates,
+        ).rowcount
+        if deleted:
+            connection.commit()
+        return deleted
+    except sqlite3.OperationalError:
+        return 0
     finally:
         connection.close()
 
@@ -1241,3 +1800,1093 @@ def mark_performance_unavailable(performance_id):
 
     connection.commit()
     connection.close()
+
+
+# ============================================================
+# GET DAILY STATISTICS SUMMARY
+# ============================================================
+
+def get_daily_statistics_summary(target_date=None, database_file=None):
+    """
+    Hitung ringkasan statistik performa dan sinyal sore hari.
+    Mengembalikan data metrik, teks laporan konsol, dan format pesan Telegram.
+    """
+    db_file = database_file or DATABASE_FILE
+    if target_date is None:
+        target_date = datetime.now().strftime("%Y-%m-%d")
+
+    connection = get_connection(db_file)
+    cursor = connection.cursor()
+    try:
+        # 1. Total sinyal hari ini
+        cursor.execute("""
+            SELECT COUNT(*), COUNT(DISTINCT ticker)
+            FROM signal_events
+            WHERE substr(event_time, 1, 10) = ?
+              AND event_type IN ('NEW_IN', 'RE_ENTRY')
+        """, (target_date,))
+        sig_count, uniq_tickers = cursor.fetchone()
+        sig_count = sig_count or 0
+        uniq_tickers = uniq_tickers or 0
+
+        # 2. Screener history hari ini
+        cursor.execute("""
+            SELECT COUNT(*),
+                   SUM(CASE WHEN exit_time IS NOT NULL THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN outcome = 'WIN' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN outcome = 'LOSS' THEN 1 ELSE 0 END),
+                   AVG(CASE WHEN exit_time IS NOT NULL THEN return_pct END),
+                   AVG(CASE WHEN exit_time IS NOT NULL THEN duration_seconds END),
+                   AVG(max_favorable_pct),
+                   AVG(max_adverse_pct)
+            FROM screener_history
+            WHERE substr(entry_time, 1, 10) = ?
+        """, (target_date,))
+        (
+            tot_ep, closed_ep, wins_ep, loss_ep, avg_ret,
+            avg_dur_sec, avg_high_pct, avg_low_pct
+        ) = cursor.fetchone()
+        tot_ep = tot_ep or 0
+        closed_ep = closed_ep or 0
+        wins_ep = wins_ep or 0
+        loss_ep = loss_ep or 0
+        win_rate = (wins_ep / closed_ep * 100) if closed_ep > 0 else 0.0
+        avg_ret = avg_ret if avg_ret is not None else 0.0
+        avg_dur_min = (avg_dur_sec / 60.0) if avg_dur_sec is not None else 0.0
+        avg_high_pct = avg_high_pct if avg_high_pct is not None else 0.0
+        avg_low_pct = avg_low_pct if avg_low_pct is not None else 0.0
+
+        # 2b. Buy-Sell history hari ini
+        cursor.execute("""
+            SELECT COUNT(*),
+                   SUM(CASE WHEN sell_time IS NOT NULL THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN outcome = 'WIN' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN outcome = 'LOSS' THEN 1 ELSE 0 END),
+                   AVG(CASE WHEN sell_time IS NOT NULL THEN return_pct END),
+                   AVG(CASE WHEN sell_time IS NOT NULL THEN duration_seconds END),
+                   AVG(highest_pct),
+                   AVG(lowest_pct)
+            FROM buy_sell_history
+            WHERE substr(buy_time, 1, 10) = ?
+        """, (target_date,))
+        (
+            bs_tot, bs_closed, bs_wins, bs_loss, bs_avg_ret,
+            bs_avg_dur_sec, bs_avg_high_pct, bs_avg_low_pct
+        ) = cursor.fetchone()
+        bs_tot = bs_tot or 0
+        bs_closed = bs_closed or 0
+        bs_wins = bs_wins or 0
+        bs_loss = bs_loss or 0
+        bs_win_rate = (bs_wins / bs_closed * 100) if bs_closed > 0 else 0.0
+        bs_avg_ret = bs_avg_ret if bs_avg_ret is not None else 0.0
+        bs_avg_dur_min = (bs_avg_dur_sec / 60.0) if bs_avg_dur_sec is not None else 0.0
+        bs_avg_high_pct = bs_avg_high_pct if bs_avg_high_pct is not None else 0.0
+        bs_avg_low_pct = bs_avg_low_pct if bs_avg_low_pct is not None else 0.0
+
+        cursor.execute("""
+            SELECT ticker, return_pct
+            FROM buy_sell_history
+            WHERE substr(buy_time, 1, 10) = ? AND return_pct IS NOT NULL
+            ORDER BY return_pct DESC LIMIT 1
+        """, (target_date,))
+        bs_best = cursor.fetchone()
+        bs_best_str = f"{bs_best[0]} ({bs_best[1]:+.2f}%)" if bs_best else "-"
+
+        cursor.execute("""
+            SELECT ticker, return_pct
+            FROM buy_sell_history
+            WHERE substr(buy_time, 1, 10) = ? AND return_pct IS NOT NULL
+            ORDER BY return_pct ASC LIMIT 1
+        """, (target_date,))
+        bs_worst = cursor.fetchone()
+        bs_worst_str = f"{bs_worst[0]} ({bs_worst[1]:+.2f}%)" if bs_worst else "-"
+
+        # Best dan worst trade hari ini
+        cursor.execute("""
+            SELECT ticker, return_pct
+            FROM screener_history
+            WHERE substr(entry_time, 1, 10) = ? AND return_pct IS NOT NULL
+            ORDER BY return_pct DESC LIMIT 1
+        """, (target_date,))
+        best = cursor.fetchone()
+
+        cursor.execute("""
+            SELECT ticker, return_pct
+            FROM screener_history
+            WHERE substr(entry_time, 1, 10) = ? AND return_pct IS NOT NULL
+            ORDER BY return_pct ASC LIMIT 1
+        """, (target_date,))
+        worst = cursor.fetchone()
+
+        # 3. Akumulasi all-time
+        cursor.execute("""
+            SELECT COUNT(*),
+                   SUM(CASE WHEN exit_time IS NOT NULL THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN outcome = 'WIN' THEN 1 ELSE 0 END),
+                   AVG(CASE WHEN exit_time IS NOT NULL THEN return_pct END)
+            FROM screener_history
+        """)
+        all_tot, all_closed, all_wins, all_avg = cursor.fetchone()
+        all_tot = all_tot or 0
+        all_closed = all_closed or 0
+        all_wins = all_wins or 0
+        all_wr = (all_wins / all_closed * 100) if all_closed > 0 else 0.0
+        all_avg = all_avg if all_avg is not None else 0.0
+
+        best_str = f"{best[0]} ({best[1]:+.2f}%)" if best else "-"
+        worst_str = f"{worst[0]} ({worst[1]:+.2f}%)" if worst else "-"
+
+        console_report = (
+            f"================================================================================\n"
+            f"📊 STATISTIK SESI SORE ({target_date})\n"
+            f"================================================================================\n"
+            f"🎯 Sinyal Hari Ini:\n"
+            f"   • Total Sinyal Masuk : {sig_count} sinyal ({uniq_tickers} ticker unik)\n\n"
+            f"📈 Performa Scalping Filter List Hari Ini:\n"
+            f"   • Total Episode      : {tot_ep} episode\n"
+            f"   • Closed             : {closed_ep} ({wins_ep} Win / {loss_ep} Loss)\n"
+            f"   • Win Rate Hari Ini  : {win_rate:.1f}%\n"
+            f"   • Avg Return         : {avg_ret:+.2f}%\n"
+            f"   • Avg High / Low     : {avg_high_pct:+.2f}% / {avg_low_pct:+.2f}%\n"
+            f"   • Avg Durasi         : {avg_dur_min:.1f} menit\n"
+            f"   • Best / Worst       : {best_str} / {worst_str}\n\n"
+            f"💰 Performa Buy-Sell List Hari Ini:\n"
+            f"   • Total Buy-Sell     : {bs_tot} posisi\n"
+            f"   • Closed             : {bs_closed} ({bs_wins} Win / {bs_loss} Loss)\n"
+            f"   • Win Rate           : {bs_win_rate:.1f}%\n"
+            f"   • Avg Return         : {bs_avg_ret:+.2f}%\n"
+            f"   • Avg High / Low     : {bs_avg_high_pct:+.2f}% / {bs_avg_low_pct:+.2f}%\n"
+            f"   • Avg Durasi         : {bs_avg_dur_min:.1f} menit\n"
+            f"   • Best / Worst       : {bs_best_str} / {bs_worst_str}\n\n"
+            f"🏆 Akumulasi All-Time (Filter):\n"
+            f"   • Total Closed       : {all_closed} episode\n"
+            f"   • Win Rate All-Time  : {all_wr:.1f}%\n"
+            f"   • Avg Return All-Time: {all_avg:+.2f}%\n"
+            f"================================================================================"
+        )
+
+        telegram_text = (
+            f"📊 <b>REKAP STATISTIK SORE ({target_date})</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🎯 <b>Sinyal Hari Ini:</b> {sig_count} ({uniq_tickers} ticker)\n\n"
+            f"📈 <b>Scalping Filter List:</b>\n"
+            f"• Closed: <b>{closed_ep}/{tot_ep}</b> ({wins_ep}W / {loss_ep}L) | WR: <b>{win_rate:.1f}%</b>\n"
+            f"• Avg Return: <b>{avg_ret:+.2f}%</b> | Durasi: <b>{avg_dur_min:.1f}m</b>\n"
+            f"• Avg High/Low: <b>{avg_high_pct:+.2f}%</b> / <b>{avg_low_pct:+.2f}%</b>\n"
+            f"• Best/Worst: <b>{best_str}</b> | <b>{worst_str}</b>\n\n"
+            f"💰 <b>Buy-Sell List:</b>\n"
+            f"• Closed: <b>{bs_closed}/{bs_tot}</b> ({bs_wins}W / {bs_loss}L) | WR: <b>{bs_win_rate:.1f}%</b>\n"
+            f"• Avg Return: <b>{bs_avg_ret:+.2f}%</b> | Durasi: <b>{bs_avg_dur_min:.1f}m</b>\n"
+            f"• Avg High/Low: <b>{bs_avg_high_pct:+.2f}%</b> / <b>{bs_avg_low_pct:+.2f}%</b>\n"
+            f"• Best/Worst: <b>{bs_best_str}</b> | <b>{bs_worst_str}</b>\n\n"
+            f"🏆 <b>All-Time Filter:</b> {all_closed} closed | WR <b>{all_wr:.1f}%</b> | Avg <b>{all_avg:+.2f}%</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━"
+        )
+
+        return {
+            "target_date": target_date,
+            "sig_count": sig_count,
+            "uniq_tickers": uniq_tickers,
+            "total_episodes": tot_ep,
+            "closed_episodes": closed_ep,
+            "wins": wins_ep,
+            "losses": loss_ep,
+            "win_rate": win_rate,
+            "avg_return": avg_ret,
+            "best_trade": best_str,
+            "worst_trade": worst_str,
+            "all_time_closed": all_closed,
+            "all_time_win_rate": all_wr,
+            "all_time_avg_return": all_avg,
+            "console_report": console_report,
+            "telegram_text": telegram_text,
+        }
+    finally:
+        connection.close()
+
+
+# ============================================================
+# PURGE OLD SCAN DATA
+# ============================================================
+
+def purge_old_scan_data(days_to_keep=3, run_vacuum=True, database_file=None):
+    """
+    Auto-purge data observasi scanner (scan_observations & scan_runs) yang lebih lama
+    dari days_to_keep hari bursa terakhir.
+    Mempertahankan screener_history dan signal_events agar riwayat all-time tetap utuh.
+    """
+    db_file = Path(database_file or DATABASE_FILE)
+    if not db_file.exists():
+        return {"status": "SKIPPED", "message": f"Database file {db_file} tidak ditemukan."}
+
+    initial_size_bytes = db_file.stat().st_size
+    initial_size_mb = initial_size_bytes / (1024 * 1024)
+
+    conn = sqlite3.connect(str(db_file), isolation_level=None)
+    conn.execute("PRAGMA busy_timeout = 30000")
+    try:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_scan_runs_trade_date ON scan_runs(trade_date)")
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT DISTINCT trade_date
+            FROM scan_runs
+            WHERE trade_date IS NOT NULL AND trade_date != ''
+            ORDER BY trade_date DESC
+        """)
+        all_dates = [row[0] for row in cursor.fetchall()]
+
+        if len(all_dates) <= days_to_keep:
+            return {
+                "status": "SKIPPED",
+                "message": f"Hanya terdapat {len(all_dates)} hari bursa (<= {days_to_keep} hari). Tidak ada data yang perlu dipurge.",
+                "initial_size_mb": initial_size_mb,
+                "final_size_mb": initial_size_mb,
+                "freed_mb": 0.0,
+            }
+
+        purge_dates = all_dates[days_to_keep:]
+        total_runs_deleted = 0
+        total_obs_deleted = 0
+
+        for p_date in purge_dates:
+            cursor.execute("BEGIN IMMEDIATE")
+            cursor.execute("""
+                DELETE FROM scan_observations
+                WHERE scan_id IN (SELECT id FROM scan_runs WHERE trade_date = ?)
+            """, (p_date,))
+            obs_deleted = cursor.rowcount
+            total_obs_deleted += max(0, obs_deleted)
+
+            cursor.execute("DELETE FROM scan_runs WHERE trade_date = ?", (p_date,))
+            runs_deleted = cursor.rowcount
+            total_runs_deleted += max(0, runs_deleted)
+
+            cursor.execute("COMMIT")
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+
+        # Hapus observasi orphaned jika ada
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute("DELETE FROM scan_observations WHERE scan_id NOT IN (SELECT id FROM scan_runs)")
+        orphans = cursor.rowcount
+        if orphans > 0:
+            total_obs_deleted += orphans
+        cursor.execute("COMMIT")
+
+        cursor.close()
+
+        if run_vacuum:
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("VACUUM")
+            except sqlite3.OperationalError as vac_err:
+                # Jika database sedang dibaca oleh proses lain, lewati vacuum
+                print(f"[PURGE VACUUM WARNING] Tidak dapat menjalankan VACUUM saat ini: {vac_err}")
+
+        final_size_bytes = db_file.stat().st_size
+        final_size_mb = final_size_bytes / (1024 * 1024)
+        freed_mb = max(0.0, initial_size_mb - final_size_mb)
+
+        return {
+            "status": "SUCCESS",
+            "purged_dates": purge_dates,
+            "runs_deleted": total_runs_deleted,
+            "observations_deleted": total_obs_deleted,
+            "initial_size_mb": initial_size_mb,
+            "final_size_mb": final_size_mb,
+            "freed_mb": freed_mb,
+        }
+    finally:
+        conn.close()
+
+
+# ============================================================
+# BUY LIST STATE & HISTORY
+# ============================================================
+
+def save_buy_list_state(active_buys, blocked_tickers=None, database_file=None):
+    payload = {
+        "active_buys": active_buys,
+        "blocked_tickers": sorted(
+            {str(t).strip().upper() for t in (blocked_tickers or ()) if str(t).strip()}
+        ),
+        "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    connection = get_connection(database_file)
+    try:
+        connection.execute("""
+            INSERT INTO buy_list_state (id, state_json, updated_at)
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                state_json = excluded.state_json,
+                updated_at = excluded.updated_at
+        """, (json.dumps(payload, default=str), payload["updated_at"]))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+
+
+def save_intraday_5m_bars(bars, database_file=None):
+    if not bars:
+        return 0
+    connection = get_connection(database_file)
+    try:
+        rows = [
+            (
+                b.get("trade_date"),
+                b.get("bar_slot"),
+                b.get("ticker"),
+                float(b.get("bar_lot") or 0.0),
+                float(b.get("bar_value") or 0.0),
+                b.get("open_price"),
+                b.get("close_price"),
+                b.get("cum_volume"),
+                b.get("cum_value"),
+                b.get("updated_at") or datetime.now().astimezone().isoformat(timespec="seconds"),
+            )
+            for b in bars
+            if b.get("trade_date") and b.get("bar_slot") and b.get("ticker")
+        ]
+        if rows:
+            connection.executemany("""
+                INSERT INTO intraday_5m_bars
+                (trade_date, bar_slot, ticker, bar_lot, bar_value, open_price, close_price, cum_volume, cum_value, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trade_date, bar_slot, ticker) DO UPDATE SET
+                    bar_lot = excluded.bar_lot,
+                    bar_value = excluded.bar_value,
+                    open_price = excluded.open_price,
+                    close_price = excluded.close_price,
+                    cum_volume = excluded.cum_volume,
+                    cum_value = excluded.cum_value,
+                    updated_at = excluded.updated_at
+            """, rows)
+            connection.commit()
+        return len(rows)
+    finally:
+        connection.close()
+
+
+def load_recent_5m_bars(days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(days),),
+            ).fetchall()
+        ]
+        if not dates:
+            return []
+        placeholders = ",".join("?" for _ in dates)
+        rows = connection.execute(
+            f"""
+            SELECT trade_date, bar_slot, ticker, bar_lot, bar_value,
+                   open_price, close_price, cum_volume, cum_value, updated_at
+            FROM intraday_5m_bars
+            WHERE trade_date IN ({placeholders})
+            ORDER BY trade_date ASC, bar_slot ASC
+            """,
+            dates,
+        ).fetchall()
+        return [
+            {
+                "trade_date": r[0],
+                "bar_slot": r[1],
+                "ticker": r[2],
+                "bar_lot": r[3],
+                "bar_value": r[4],
+                "open_price": r[5],
+                "close_price": r[6],
+                "cum_volume": r[7],
+                "cum_value": r[8],
+                "updated_at": r[9],
+            }
+            for r in rows
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
+
+
+def prune_intraday_5m_bars(keep_days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        keep_dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(keep_days),),
+            ).fetchall()
+        ]
+        if not keep_dates:
+            return 0
+        placeholders = ",".join("?" for _ in keep_dates)
+        deleted = connection.execute(
+            f"DELETE FROM intraday_5m_bars WHERE trade_date NOT IN ({placeholders})",
+            keep_dates,
+        ).rowcount
+        if deleted:
+            connection.commit()
+        return deleted
+    except sqlite3.OperationalError:
+        return 0
+    finally:
+        connection.close()
+
+
+def load_buy_list_state(now_dt=None, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        row = connection.execute(
+            "SELECT state_json, updated_at FROM buy_list_state WHERE id=1"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return {}
+    finally:
+        connection.close()
+
+    if not row:
+        return {}
+    state_json, updated_at_str = row
+    if not is_scalping_state_valid(updated_at_str, now_dt=now_dt):
+        return {}
+    try:
+        payload = json.loads(state_json)
+        return payload.get("active_buys", {})
+    except (TypeError, json.JSONDecodeError):
+        return {}
+
+
+def load_buy_list_blocked_tickers(now_dt=None, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        row = connection.execute(
+            "SELECT state_json, updated_at FROM buy_list_state WHERE id=1"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return set()
+    finally:
+        connection.close()
+
+    if not row:
+        return set()
+    state_json, updated_at_str = row
+    if not is_scalping_state_valid(updated_at_str, now_dt=now_dt):
+        return set()
+    try:
+        payload = json.loads(state_json)
+        return {
+            str(t).strip().upper()
+            for t in payload.get("blocked_tickers", [])
+            if str(t).strip()
+        }
+    except (TypeError, json.JSONDecodeError):
+        return set()
+
+
+def clear_buy_list_state(database_file=None):
+    connection = get_connection(database_file)
+    try:
+        connection.execute("DELETE FROM buy_list_state WHERE id=1")
+        connection.commit()
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        connection.close()
+
+
+def save_buy_sell_events(buy_events, scan_id=None, database_file=None):
+    new_buys = buy_events.get("new_buys", [])
+    sells = buy_events.get("sells", [])
+    if not new_buys and not sells:
+        return
+
+    connection = get_connection(database_file)
+    try:
+        for item in new_buys:
+            connection.execute("""
+                INSERT INTO buy_sell_history
+                (ticker, buy_time, buy_price, highest_since_buy, lowest_since_buy,
+                 filter_entry_price, filter_entry_time, buy_scan_id, entry_value_rank)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                item.get("ticker"),
+                item.get("buy_time"),
+                item.get("buy_price"),
+                item.get("highest_since_buy"),
+                item.get("lowest_since_buy"),
+                item.get("filter_entry_price"),
+                item.get("filter_entry_time"),
+                scan_id,
+                _number(item.get("entry_value_rank")),
+            ))
+
+        for item in sells:
+            ticker = item.get("ticker")
+            buy_price = _number(item.get("buy_price"))
+            sell_price = _number(item.get("sell_price"))
+            highest = _number(item.get("highest_since_buy")) or sell_price
+            lowest = _number(item.get("lowest_since_buy")) or sell_price
+            return_pct = item.get("return_pct")
+            highest_pct = ((highest / buy_price) - 1) * 100 if buy_price and highest else None
+            lowest_pct = ((lowest / buy_price) - 1) * 100 if buy_price and lowest else None
+            outcome = "WIN" if return_pct is not None and return_pct > 0 else "LOSS" if return_pct is not None else None
+
+            open_row = connection.execute("""
+                SELECT id FROM buy_sell_history
+                WHERE ticker = ? AND sell_time IS NULL
+                ORDER BY id DESC LIMIT 1
+            """, (ticker,)).fetchone()
+            if open_row:
+                connection.execute("""
+                    UPDATE buy_sell_history
+                    SET sell_time=?, sell_price=?, sell_reason=?, return_pct=?,
+                        duration_seconds=?, outcome=?, highest_since_buy=?,
+                        lowest_since_buy=?, highest_pct=?, lowest_pct=?, sell_scan_id=?
+                    WHERE id=?
+                """, (
+                    item.get("sell_time"), sell_price, item.get("sell_reason"),
+                    return_pct, item.get("duration_seconds"), outcome,
+                    highest, lowest, highest_pct, lowest_pct, scan_id, open_row[0],
+                ))
+
+        connection.commit()
+    finally:
+        connection.close()
+
+
+
+
+def save_intraday_5m_bars(bars, database_file=None):
+    if not bars:
+        return 0
+    connection = get_connection(database_file)
+    try:
+        rows = [
+            (
+                b.get("trade_date"),
+                b.get("bar_slot"),
+                b.get("ticker"),
+                float(b.get("bar_lot") or 0.0),
+                float(b.get("bar_value") or 0.0),
+                b.get("open_price"),
+                b.get("close_price"),
+                b.get("cum_volume"),
+                b.get("cum_value"),
+                b.get("updated_at") or datetime.now().astimezone().isoformat(timespec="seconds"),
+            )
+            for b in bars
+            if b.get("trade_date") and b.get("bar_slot") and b.get("ticker")
+        ]
+        if rows:
+            connection.executemany("""
+                INSERT INTO intraday_5m_bars
+                (trade_date, bar_slot, ticker, bar_lot, bar_value, open_price, close_price, cum_volume, cum_value, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trade_date, bar_slot, ticker) DO UPDATE SET
+                    bar_lot = excluded.bar_lot,
+                    bar_value = excluded.bar_value,
+                    open_price = excluded.open_price,
+                    close_price = excluded.close_price,
+                    cum_volume = excluded.cum_volume,
+                    cum_value = excluded.cum_value,
+                    updated_at = excluded.updated_at
+            """, rows)
+            connection.commit()
+        return len(rows)
+    finally:
+        connection.close()
+
+
+def load_recent_5m_bars(days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(days),),
+            ).fetchall()
+        ]
+        if not dates:
+            return []
+        placeholders = ",".join("?" for _ in dates)
+        rows = connection.execute(
+            f"""
+            SELECT trade_date, bar_slot, ticker, bar_lot, bar_value,
+                   open_price, close_price, cum_volume, cum_value, updated_at
+            FROM intraday_5m_bars
+            WHERE trade_date IN ({placeholders})
+            ORDER BY trade_date ASC, bar_slot ASC
+            """,
+            dates,
+        ).fetchall()
+        return [
+            {
+                "trade_date": r[0],
+                "bar_slot": r[1],
+                "ticker": r[2],
+                "bar_lot": r[3],
+                "bar_value": r[4],
+                "open_price": r[5],
+                "close_price": r[6],
+                "cum_volume": r[7],
+                "cum_value": r[8],
+                "updated_at": r[9],
+            }
+            for r in rows
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
+
+
+def prune_intraday_5m_bars(keep_days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        keep_dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(keep_days),),
+            ).fetchall()
+        ]
+        if not keep_dates:
+            return 0
+        placeholders = ",".join("?" for _ in keep_dates)
+        deleted = connection.execute(
+            f"DELETE FROM intraday_5m_bars WHERE trade_date NOT IN ({placeholders})",
+            keep_dates,
+        ).rowcount
+        if deleted:
+            connection.commit()
+        return deleted
+    except sqlite3.OperationalError:
+        return 0
+    finally:
+        connection.close()
+
+
+def close_session_buy_sell_episodes(active_buys, exit_time=None, database_file=None):
+    if not active_buys:
+        return 0
+    exit_dt = exit_time or datetime.now().astimezone()
+    exit_iso = exit_dt.isoformat(timespec="seconds")
+    closed = 0
+    connection = get_connection(database_file)
+    try:
+        for ticker, item in active_buys.items():
+            open_row = connection.execute("""
+                SELECT id, buy_time, buy_price FROM buy_sell_history
+                WHERE ticker=? AND sell_time IS NULL
+                ORDER BY id DESC LIMIT 1
+            """, (ticker,)).fetchone()
+            if not open_row:
+                continue
+            row_id, buy_time, buy_price = open_row
+            sell_price = _number(item.get("last_price")) or _number(item.get("buy_price"))
+            highest = _number(item.get("highest_since_buy")) or sell_price
+            lowest = _number(item.get("lowest_since_buy")) or sell_price
+            return_pct = ((sell_price / buy_price) - 1) * 100 if sell_price and buy_price else None
+            highest_pct = ((highest / buy_price) - 1) * 100 if highest and buy_price else None
+            lowest_pct = ((lowest / buy_price) - 1) * 100 if lowest and buy_price else None
+            try:
+                duration = (exit_dt - datetime.fromisoformat(buy_time)).total_seconds()
+            except (TypeError, ValueError):
+                duration = None
+            outcome = "WIN" if return_pct is not None and return_pct > 0 else "LOSS" if return_pct is not None else None
+            connection.execute("""
+                UPDATE buy_sell_history
+                SET sell_time=?, sell_price=?, sell_reason='SESSION_END',
+                    return_pct=?, duration_seconds=?, outcome=?,
+                    highest_since_buy=?, lowest_since_buy=?, highest_pct=?, lowest_pct=?
+                WHERE id=?
+            """, (
+                exit_iso, sell_price, return_pct, duration, outcome,
+                highest, lowest, highest_pct, lowest_pct, row_id,
+            ))
+            closed += 1
+        if closed:
+            connection.commit()
+    finally:
+        connection.close()
+
+
+
+
+def save_intraday_5m_bars(bars, database_file=None):
+    if not bars:
+        return 0
+    connection = get_connection(database_file)
+    try:
+        rows = [
+            (
+                b.get("trade_date"),
+                b.get("bar_slot"),
+                b.get("ticker"),
+                float(b.get("bar_lot") or 0.0),
+                float(b.get("bar_value") or 0.0),
+                b.get("open_price"),
+                b.get("close_price"),
+                b.get("cum_volume"),
+                b.get("cum_value"),
+                b.get("updated_at") or datetime.now().astimezone().isoformat(timespec="seconds"),
+            )
+            for b in bars
+            if b.get("trade_date") and b.get("bar_slot") and b.get("ticker")
+        ]
+        if rows:
+            connection.executemany("""
+                INSERT INTO intraday_5m_bars
+                (trade_date, bar_slot, ticker, bar_lot, bar_value, open_price, close_price, cum_volume, cum_value, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trade_date, bar_slot, ticker) DO UPDATE SET
+                    bar_lot = excluded.bar_lot,
+                    bar_value = excluded.bar_value,
+                    open_price = excluded.open_price,
+                    close_price = excluded.close_price,
+                    cum_volume = excluded.cum_volume,
+                    cum_value = excluded.cum_value,
+                    updated_at = excluded.updated_at
+            """, rows)
+            connection.commit()
+        return len(rows)
+    finally:
+        connection.close()
+
+
+def load_recent_5m_bars(days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(days),),
+            ).fetchall()
+        ]
+        if not dates:
+            return []
+        placeholders = ",".join("?" for _ in dates)
+        rows = connection.execute(
+            f"""
+            SELECT trade_date, bar_slot, ticker, bar_lot, bar_value,
+                   open_price, close_price, cum_volume, cum_value, updated_at
+            FROM intraday_5m_bars
+            WHERE trade_date IN ({placeholders})
+            ORDER BY trade_date ASC, bar_slot ASC
+            """,
+            dates,
+        ).fetchall()
+        return [
+            {
+                "trade_date": r[0],
+                "bar_slot": r[1],
+                "ticker": r[2],
+                "bar_lot": r[3],
+                "bar_value": r[4],
+                "open_price": r[5],
+                "close_price": r[6],
+                "cum_volume": r[7],
+                "cum_value": r[8],
+                "updated_at": r[9],
+            }
+            for r in rows
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
+
+
+def prune_intraday_5m_bars(keep_days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        keep_dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(keep_days),),
+            ).fetchall()
+        ]
+        if not keep_dates:
+            return 0
+        placeholders = ",".join("?" for _ in keep_dates)
+        deleted = connection.execute(
+            f"DELETE FROM intraday_5m_bars WHERE trade_date NOT IN ({placeholders})",
+            keep_dates,
+        ).rowcount
+        if deleted:
+            connection.commit()
+        return deleted
+    except sqlite3.OperationalError:
+        return 0
+    finally:
+        connection.close()
+    return closed
+
+
+def purge_daily_scan_data(target_date=None, run_vacuum=True, database_file=None):
+    """
+    Bersihkan data scan harian (scan_observations & scan_runs) di akhir hari
+    setelah statistik hasil Scalping Filter List & Buy-Sell List direkap.
+    """
+    return purge_old_scan_data(days_to_keep=0, run_vacuum=run_vacuum, database_file=database_file)
+
+
+def save_haka_haki_events(events, database_file=None):
+    if not events:
+        return
+    connection = get_connection(database_file)
+    try:
+        for ev in events:
+            connection.execute("""
+                INSERT INTO haka_haki_events
+                (event_time, ticker, signal_type, price, vol_15m_pct, delta_value_bio,
+                 haka_now, haka_prev, delta_haka, strength, haka_val_15m_bio, haki_val_15m_bio, in_buy_list)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                ev.get("event_time"),
+                ev.get("ticker"),
+                ev.get("signal_type"),
+                ev.get("price"),
+                ev.get("val_15m_pct", ev.get("vol_15m_pct")),
+                ev.get("delta_value_bio"),
+                ev.get("haka_now"),
+                ev.get("haka_prev"),
+                ev.get("delta_haka"),
+                ev.get("strength"),
+                ev.get("haka_val_15m_bio"),
+                ev.get("haki_val_15m_bio"),
+                ev.get("in_buy_list", 0),
+            ))
+        connection.commit()
+    finally:
+        connection.close()
+
+def save_intraday_5m_bars(bars, database_file=None):
+    if not bars:
+        return 0
+    connection = get_connection(database_file)
+    try:
+        rows = [
+            (
+                b.get("trade_date"),
+                b.get("bar_slot"),
+                b.get("ticker"),
+                float(b.get("bar_lot") or 0.0),
+                float(b.get("bar_value") or 0.0),
+                b.get("open_price"),
+                b.get("close_price"),
+                b.get("cum_volume"),
+                b.get("cum_value"),
+                b.get("updated_at") or datetime.now().astimezone().isoformat(timespec="seconds"),
+            )
+            for b in bars
+            if b.get("trade_date") and b.get("bar_slot") and b.get("ticker")
+        ]
+        if rows:
+            connection.executemany("""
+                INSERT INTO intraday_5m_bars
+                (trade_date, bar_slot, ticker, bar_lot, bar_value, open_price, close_price, cum_volume, cum_value, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trade_date, bar_slot, ticker) DO UPDATE SET
+                    bar_lot = excluded.bar_lot,
+                    bar_value = excluded.bar_value,
+                    open_price = excluded.open_price,
+                    close_price = excluded.close_price,
+                    cum_volume = excluded.cum_volume,
+                    cum_value = excluded.cum_value,
+                    updated_at = excluded.updated_at
+            """, rows)
+            connection.commit()
+        return len(rows)
+    finally:
+        connection.close()
+
+
+def load_recent_5m_bars(days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(days),),
+            ).fetchall()
+        ]
+        if not dates:
+            return []
+        placeholders = ",".join("?" for _ in dates)
+        rows = connection.execute(
+            f"""
+            SELECT trade_date, bar_slot, ticker, bar_lot, bar_value,
+                   open_price, close_price, cum_volume, cum_value, updated_at
+            FROM intraday_5m_bars
+            WHERE trade_date IN ({placeholders})
+            ORDER BY trade_date ASC, bar_slot ASC
+            """,
+            dates,
+        ).fetchall()
+        return [
+            {
+                "trade_date": r[0],
+                "bar_slot": r[1],
+                "ticker": r[2],
+                "bar_lot": r[3],
+                "bar_value": r[4],
+                "open_price": r[5],
+                "close_price": r[6],
+                "cum_volume": r[7],
+                "cum_value": r[8],
+                "updated_at": r[9],
+            }
+            for r in rows
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
+
+
+def prune_intraday_5m_bars(keep_days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        keep_dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(keep_days),),
+            ).fetchall()
+        ]
+        if not keep_dates:
+            return 0
+        placeholders = ",".join("?" for _ in keep_dates)
+        deleted = connection.execute(
+            f"DELETE FROM intraday_5m_bars WHERE trade_date NOT IN ({placeholders})",
+            keep_dates,
+        ).rowcount
+        if deleted:
+            connection.commit()
+        return deleted
+    except sqlite3.OperationalError:
+        return 0
+    finally:
+        connection.close()
+
+
+def save_intraday_5m_bars(bars, database_file=None):
+    if not bars:
+        return 0
+    connection = get_connection(database_file)
+    try:
+        rows = [
+            (
+                b.get("trade_date"),
+                b.get("bar_slot"),
+                b.get("ticker"),
+                float(b.get("bar_lot") or 0.0),
+                float(b.get("bar_value") or 0.0),
+                b.get("open_price"),
+                b.get("close_price"),
+                b.get("cum_volume"),
+                b.get("cum_value"),
+                b.get("updated_at") or datetime.now().astimezone().isoformat(timespec="seconds"),
+            )
+            for b in bars
+            if b.get("trade_date") and b.get("bar_slot") and b.get("ticker")
+        ]
+        if rows:
+            connection.executemany("""
+                INSERT INTO intraday_5m_bars
+                (trade_date, bar_slot, ticker, bar_lot, bar_value, open_price, close_price, cum_volume, cum_value, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trade_date, bar_slot, ticker) DO UPDATE SET
+                    bar_lot = excluded.bar_lot,
+                    bar_value = excluded.bar_value,
+                    open_price = excluded.open_price,
+                    close_price = excluded.close_price,
+                    cum_volume = excluded.cum_volume,
+                    cum_value = excluded.cum_value,
+                    updated_at = excluded.updated_at
+            """, rows)
+            connection.commit()
+        return len(rows)
+    finally:
+        connection.close()
+
+
+def load_recent_5m_bars(days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(days),),
+            ).fetchall()
+        ]
+        if not dates:
+            return []
+        placeholders = ",".join("?" for _ in dates)
+        rows = connection.execute(
+            f"""
+            SELECT trade_date, bar_slot, ticker, bar_lot, bar_value,
+                   open_price, close_price, cum_volume, cum_value, updated_at
+            FROM intraday_5m_bars
+            WHERE trade_date IN ({placeholders})
+            ORDER BY trade_date ASC, bar_slot ASC
+            """,
+            dates,
+        ).fetchall()
+        return [
+            {
+                "trade_date": r[0],
+                "bar_slot": r[1],
+                "ticker": r[2],
+                "bar_lot": r[3],
+                "bar_value": r[4],
+                "open_price": r[5],
+                "close_price": r[6],
+                "cum_volume": r[7],
+                "cum_value": r[8],
+                "updated_at": r[9],
+            }
+            for r in rows
+        ]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
+
+
+def prune_intraday_5m_bars(keep_days=2, database_file=None):
+    connection = get_connection(database_file)
+    try:
+        keep_dates = [
+            r[0]
+            for r in connection.execute(
+                "SELECT DISTINCT trade_date FROM intraday_5m_bars ORDER BY trade_date DESC LIMIT ?",
+                (int(keep_days),),
+            ).fetchall()
+        ]
+        if not keep_dates:
+            return 0
+        placeholders = ",".join("?" for _ in keep_dates)
+        deleted = connection.execute(
+            f"DELETE FROM intraday_5m_bars WHERE trade_date NOT IN ({placeholders})",
+            keep_dates,
+        ).rowcount
+        if deleted:
+            connection.commit()
+        return deleted
+    except sqlite3.OperationalError:
+        return 0
+    finally:
+        connection.close()

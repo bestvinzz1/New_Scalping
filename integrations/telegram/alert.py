@@ -376,11 +376,11 @@ class TelegramAlert:
         # ------------------------------------------------------
 
         header = (
-            "TICK   ENTRY    TODAY     RANGE    STOCK    COMP"
+            "TICK   ENTRY    AVG      TODAY     VAL(B)  STK(ATR) CMP(ATR) STATUS"
         )
 
         separator = (
-            "----------------------------------------------"
+            "-----------------------------------------------------------------------"
         )
 
         lines = [
@@ -438,6 +438,9 @@ class TelegramAlert:
 
             entry_price = TelegramAlert._number(display_price)
 
+            avg_price = TelegramAlert._number(
+                row.get("Avg Price", row.get("Median Price", 0))
+            )
 
 
             today = TelegramAlert._number(
@@ -447,29 +450,19 @@ class TelegramAlert:
                 )
             )
 
-
-            range_pct = TelegramAlert._number(
-                row.get(
-                    "Range %",
-                    0
-                )
+            stk_atr = TelegramAlert._number(
+                row.get("STK(ATR)", 0)
             )
-
-
-            stock_position = TelegramAlert._number(
-                row.get(
-                    "Stock Position %",
-                    0
-                )
+            cmp_atr = TelegramAlert._number(
+                row.get("CMP(ATR)", 0)
             )
-
-
-            composite = TelegramAlert._number(
-                row.get(
-                    "Composite %",
-                    0
-                )
+            raw_val = row.get("Value")
+            val_bio = (
+                TelegramAlert._number(raw_val) / 1_000_000_000
+                if raw_val not in (None, "")
+                else TelegramAlert._number(row.get("Value (Bio)", 0))
             )
+            buy_status = str(row.get("_buy_status", row.get("BUY", "-")) or "-")
 
 
 
@@ -509,10 +502,12 @@ class TelegramAlert:
             lines.append(
                 f"{ticker:<6} "
                 f"{entry_price:>8,.2f} "
+                f"{avg_price:>8,.2f} "
                 f"{today:>+7.2f}% "
-                f"{range_pct:>7.2f}% "
-                f"{stock_position:>7.2f}% "
-                f"{composite:>7.2f}% "
+                f"{val_bio:>6.2f}B "
+                f"{stk_atr:>7.2f}x "
+                f"{cmp_atr:>7.2f}x "
+                f"{buy_status:<6} "
                 f"{marker:<2} "
             )
 
@@ -567,7 +562,8 @@ class TelegramAlert:
 
     def send_filter(
         self,
-        rows
+        rows,
+        buy_list_rows=None,
     ):
 
         # ------------------------------------------------------
@@ -620,18 +616,16 @@ class TelegramAlert:
             )
 
         # ------------------------------------------------------
-        # SORT BY VALUE
+        # SORT BY TOP VALUE
         # ------------------------------------------------------
 
         clean_rows.sort(
-            key=lambda row:
-                self._number(
-                    row.get(
-                        "Value (Bio)",
-                        0
-                    )
-                ),
-            reverse=True
+            key=lambda row: (
+                self._number(row.get("Value"))
+                if row.get("Value") not in (None, "")
+                else self._number(row.get("Value (Bio)", 0)) * 1_000_000_000
+            ),
+            reverse=True,
         )
 
         # ------------------------------------------------------
@@ -694,13 +688,11 @@ class TelegramAlert:
         # ------------------------------------------------------
 
         header = (
-            "TICKER    PRICE      TODAY     "
-            "RANGE     STOCK     COMP"
+            "SAHAM    ENTRY    AVG      BOW           STATUS RANK"
         )
 
         separator = (
-            "------------------------------ "
-            "-------------------------------------"
+            "------------------------------------------------------"
         )
 
         lines = [
@@ -708,7 +700,9 @@ class TelegramAlert:
             separator
         ]
 
-        for row in clean_rows:
+        buy_map = dict(buy_list_rows or {})
+
+        for rank, row in enumerate(clean_rows, start=1):
 
             ticker = row.get(
                 "Ticker",
@@ -725,49 +719,34 @@ class TelegramAlert:
                 )
             )
 
-            today = self._number(
-                row.get(
-                    "Today %",
-                    0
-                )
+            avg_price = self._number(
+                row.get("Avg Price", row.get("Median Price", 0))
             )
 
-            range_pct = self._number(
-                row.get(
-                    "Range %",
-                    0
-                )
-            )
+            bow_text = str(row.get("_bow_range") or "-")
 
-            stock_position = self._number(
-                row.get(
-                    "Stock Position %",
-                    0
-                )
-            )
+            if ticker in buy_map:
+                status_text = "BOUGHT"
+            else:
+                status_text = str(row.get("_buy_status", row.get("BUY", "-")) or "-")
 
-            composite = self._number(
-                row.get(
-                    "Composite %",
-                    0
-                )
-            )
-
+            ihsg_rank = self._number(row.get("_market_value_rank", 0))
+            rank_display = int(ihsg_rank) if ihsg_rank > 0 else rank
 
             marker = (
                 "🟢"
                 if ticker in new_tickers
-                else "  "
+                else ""
             )
 
             lines.append(
-                f"{ticker:<9} "
-                f"{entry_price:>10,.2f} "
-                f"{today:>+8.2f}% "
-                f"{range_pct:>8.2f}% "
-                f"{stock_position:>8.2f}% "
-                f"{composite:>8.2f}% "
-                f"{marker:<2} "
+                f"{ticker:<8} "
+                f"{entry_price:>8,.0f} "
+                f"{avg_price:>8,.2f} "
+                f"{bow_text:<13} "
+                f"{status_text:<6} "
+                f"#{rank_display:<4}"
+                f"{marker}"
             )
 
         # ------------------------------------------------------
@@ -794,6 +773,23 @@ class TelegramAlert:
                 "🟢 <b>NEW</b> = baru masuk filter"
             )
 
+        if buy_map:
+            buy_lines = [
+                "SAHAM    ENTRY    HIGH     LOW      LAST     P/L%    SL",
+                "----------------------------------------------------------",
+            ]
+            for bt, bi in sorted(buy_map.items()):
+                bp = self._number(bi.get("buy_price"))
+                hi = self._number(bi.get("highest_since_buy") or bp)
+                lo = self._number(bi.get("lowest_since_buy") or bp)
+                lp = self._number(bi.get("last_price"))
+                ret = self._number(bi.get("return_pct"))
+                sl = self._number(bi.get("sl_price"))
+                buy_lines.append(
+                    f"{bt:<8} {bp:>8,.0f} {hi:>8,.0f} {lo:>8,.0f} {lp:>8,.0f} {ret:>+6.2f}% {sl:>6,.0f}"
+                )
+            message += "\n\n💼 <b>BUY LIST</b>\n<pre>" + "\n".join(buy_lines) + "</pre>"
+
         # ------------------------------------------------------
         # SEND
         # ------------------------------------------------------
@@ -808,6 +804,77 @@ class TelegramAlert:
         self.send_message(
             message
         )
+
+    def send_buy_sell_events(self, buy_events):
+        if not buy_events:
+            return
+        lines = []
+        for item in buy_events.get("new_buys", []):
+            lines.append(
+                f"🟢 <b>BUY</b> {item.get('ticker')} @ {item.get('buy_price'):,.0f} "
+                f"(BOW {item.get('bow_range', '-')}, SL {item.get('sl_price') or 0:,.0f})"
+            )
+        for item in buy_events.get("warnings", []):
+            lines.append(
+                f"⚠️ <b>WARNING SELL</b> {item.get('ticker')} @ {item.get('last_price'):,.0f} "
+                f"({item.get('warning_status', '')})"
+            )
+        for item in buy_events.get("sells", []):
+            ret = item.get("return_pct")
+            ret_str = f"{ret:+.2f}%" if ret is not None else "-"
+            lines.append(
+                f"🔴 <b>{item.get('sell_reason', 'SELL')}</b> {item.get('ticker')} "
+                f"@ {item.get('sell_price') or 0:,.0f} ({ret_str})"
+            )
+        if lines:
+            self.send_message("💼 <b>BUY LIST UPDATE</b>\n" + "\n".join(lines))
+
+    def send_haka_haki_events(self, events):
+        if not events:
+            return
+        blocks = []
+        for ev in events:
+            sig = ev.get("signal_type", "")
+            icon = "🟢" if sig == "HAKA_SPIKE" else "🔴"
+            label = "HAKA SPIKE" if sig == "HAKA_SPIKE" else "HAKI SPIKE"
+            val_pct = ev.get("val_15m_pct", ev.get("vol_15m_pct", 0))
+            haka_bio = ev.get("haka_val_15m_bio", 0)
+            haki_bio = ev.get("haki_val_15m_bio", 0)
+            price_val = ev.get("price") or 0
+            vol_surge = ev.get("vol_surge_ratio")
+            surge_str = f" | Vol {vol_surge:.1f}x" if vol_surge is not None else ""
+            blocks.append(
+                f"{icon} <b>{ev.get('ticker')} ({label})</b>\n"
+                f"Last Price : <b>{price_val:,.0f}</b>\n"
+                f"Val5m    : <b>{val_pct:.1f}%</b> (+{ev.get('delta_value_bio', 0):.2f}B{surge_str})\n"
+                f"Strength : <b>{ev.get('haka_now', 0):.1f}%</b> ({ev.get('delta_haka', 0):+.1f}%)\n"
+                f"5m Flow  : Haka <b>{haka_bio:.2f}B</b> | Haki <b>{haki_bio:.2f}B</b>"
+            )
+        if blocks:
+            self.send_message("📊 <b>HAKA/HAKI MONITOR</b>\n\n" + "\n\n".join(blocks))
+
+    def send_value_2x_alerts(self, items):
+        if not items:
+            return
+        blocks = []
+        for item in items:
+            val13_str = (
+                f" ({item.get('val_ratio_13d'):.1f}x Avg13D)"
+                if item.get("val_ratio_13d") is not None
+                else ""
+            )
+            bar_ratio = item.get("bar_ratio")
+            bar_ratio_str = f" | <b>{bar_ratio:.1f}x</b> MA13" if bar_ratio is not None else ""
+            blocks.append(
+                f"🔥 <b>{item.get('ticker')}</b> @ <b>{item.get('price') or 0:,.0f}</b>\n"
+                f"Bar ({item.get('bar_slot', '-')}) : <b>{item.get('bar_lot', 0):,.1f}</b> lot "
+                f"(<b>{item.get('bar_value_bio', 0):.2f}B</b>{bar_ratio_str})\n"
+                f"MA13 (5m) : <b>{item.get('prev_ma13_lot', 0):,.1f} → {item.get('ma13_lot', 0):,.1f}</b> lot "
+                f"(<b>{item.get('ma_ratio', 0):.1f}x</b>)\n"
+                f"Daily Val : <b>{item.get('daily_value_bio', 0):.2f}B</b>{val13_str}"
+            )
+        if blocks:
+            self.send_message("💰 <b>VOLUME SURGE</b>\n\n" + "\n\n".join(blocks))
     # ==========================================================
     # SEND EVENTS
     # ==========================================================

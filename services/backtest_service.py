@@ -21,7 +21,7 @@ def _price(row):
 
 
 def _passes(row, scan_time, rules):
-    if _number(row, "Range %") <= rules["range_min"]:
+    if _number(row, "Range %") < rules["range_min"]:
         return False
 
     composite = _number(row, "Composite %")

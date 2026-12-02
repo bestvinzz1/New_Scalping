@@ -39,7 +39,7 @@ with st.form("backtest_rules"):
         min_value=start_min,
         max_value=end_max,
     )
-    range_min = st.slider("Range minimum (%)", 0.0, 20.0, 4.0, 0.5)
+    range_min = st.slider("Range minimum (%)", 0.0, 20.0, 3.0, 0.5)
     value_morning_bio = st.number_input("Value minimum sesi 1, 09:00–12:00 (miliar Rp)", min_value=0.0, value=5.0, step=0.5)
     value_afternoon_bio = st.number_input("Value minimum sesi 2, 13:00–16:15 (miliar Rp)", min_value=0.0, value=10.0, step=0.5)
     position_low = st.slider("Stock position minimum jika composite < 25 (%)", 0.0, 100.0, 75.0, 1.0)

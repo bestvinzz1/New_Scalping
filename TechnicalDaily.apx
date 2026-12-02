@@ -3,7 +3,7 @@
 <General>
 <FormatVersion>1</FormatVersion>
 <Symbol>COMPOSITE</Symbol>
-<FormulaPath>D:\\Project Python\\ScalpingMonitor\\TechnicalDaily.afl</FormulaPath>
+<FormulaPath>D:\\Project Python\\ScalpingMonitor_Clone\\TechnicalDaily.afl</FormulaPath>
 <FormulaContent>_SECTION_BEGIN("Technical Daily");
 
 // ==========================================================
@@ -477,3 +477,4 @@ _SECTION_END();
 <OSLastUsesToday>1</OSLastUsesToday>
 </BacktestSettings>
 </AmiBroker-Analysis>
+
