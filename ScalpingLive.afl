@@ -93,7 +93,7 @@ Stock50 = LowPrice + 0.50 * (HighPrice - LowPrice);
 // Dipertahankan sesuai AFL yang kamu kirim
 // ==========================================================
 
-ExitCondition = StockPositionPct < 50;
+ExitCondition = StockPositionPct < 40;
 
 
 // ==========================================================
@@ -110,6 +110,8 @@ RestorePriceArrays();
 CompositeClose = LastValue(CompositeCloseArr);
 CompositeHigh = LastValue(CompositeHighArr);
 CompositeLow = LastValue(CompositeLowArr);
+CompositePrevLow = LastValue(Ref(CompositeLowArr, -1));
+CompositeNewLow = IIf(CompositePrevLow > 0 AND CompositeLow < CompositePrevLow, 1, 0);
 CompositeATR14 = LastValue(CompositeATRArr);
 
 CompositeRange = CompositeHigh - CompositeLow;
@@ -168,6 +170,10 @@ LastBar = BarIndex() == LastValue(BarIndex());
 
 DailyValue = AvgPrice * Volume;
 AvgValue13D = Nz(Ref(MA(DailyValue, 13), -1));
+VMA13Prev = Nz(Ref(MA(Volume, 13), -1));
+PrevHigh = Ref(H, -1);
+PrevLow = Ref(L, -1);
+Prev2Low = Ref(L, -2);
 ValueRatio13D = IIf(AvgValue13D > 0, DailyValue / AvgValue13D, 0);
 NowTime = Now(4);
 ValueOK_S1 = (DailyValue > 3000000000) OR (DailyValue > 2500000000 AND AvgValue13D > 0 AND DailyValue > AvgValue13D);
@@ -536,9 +542,15 @@ AddColumn(IIf(ValueOK, 1, 0), "Value OK?", 1.0);
 AddColumn(IIf(DynamicCandleOK, 1, 0), "Dynamic OK?", 1.0);
 
 AddColumn(LastPrice, "DEBUG Last Price", 1.2);
+AddColumn(O, "Daily Open", 1.2);
 AddColumn(HighPrice, "DEBUG Daily High", 1.2);
 AddColumn(LowPrice, "DEBUG Daily Low", 1.2);
 AddColumn(PreviousClose, "DEBUG Prev Close", 1.2);
+AddColumn(PrevHigh, "Prev High", 1.2);
+AddColumn(PrevLow, "Prev Low", 1.2);
+AddColumn(Prev2Low, "Prev2 Low", 1.2);
+AddColumn(VMA13Prev, "VMA13 Prev", 1.0);
+AddColumn(CompositeNewLow, "IHSG New Low?", 1.0);
 
 
 // ==========================================================

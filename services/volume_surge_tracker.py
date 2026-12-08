@@ -9,8 +9,8 @@ from services.scalping_rules import safe_number
 class VolumeSurgeTracker:
     """
     Detect real-time 5-minute MA(13) volume surges:
-    (live MA13 >= 2x prev MA13 OR bar volume >= 3x prev MA13)
-    with prev MA13 > 100 lot, green bar (close > open), daily value > 1B,
+    (live MA13 >= 2x prev MA13 OR 2 consecutive green bars >= 1.75x prev MA13)
+    with prev MA13 value >= 150M Rp, green bar (close > open), daily value > 1B,
     and (bar value >= 2B OR daily value > 3x Avg Value 13D),
     warm-started from up to 2 trading days of 5-minute bars.
     """
@@ -20,11 +20,11 @@ class VolumeSurgeTracker:
         initial_bars=None,
         ma_period=13,
         min_ratio=2.0,
-        min_bar_surge_ratio=3.0,
+        min_bar_surge_ratio=1.75,
         min_bar_value_rp=2_000_000_000.0,
         bypass_avg13d_ratio=3.0,
         min_daily_value_rp=1_000_000_000.0,
-        min_ma13_lot=100.0,
+        min_ma13_value_rp=150_000_000.0,
         cooldown_seconds=300,
     ):
         self.ma_period = int(ma_period)
@@ -33,7 +33,7 @@ class VolumeSurgeTracker:
         self.min_bar_value_rp = float(min_bar_value_rp)
         self.bypass_avg13d_ratio = float(bypass_avg13d_ratio)
         self.min_daily_value_rp = float(min_daily_value_rp)
-        self.min_ma13_lot = float(min_ma13_lot)
+        self.min_ma13_value_rp = float(min_ma13_value_rp)
         self.cooldown = timedelta(seconds=cooldown_seconds)
         self.closed_bars = {}
         self.live_state = {}
@@ -73,17 +73,19 @@ class VolumeSurgeTracker:
 
     def _compute_prev_and_live_ma(self, history, current_lot):
         """
-        Return (prev_ma13_lot, live_ma13_lot) matching TradingView MA(13) on 5m bars:
-        - prev_ma13_lot: average of last 13 closed bars
-        - live_ma13_lot: average of last 12 closed bars + current live bar
+        Return (prev_ma13_lot, live_ma13_lot, prev_ma13_value) matching TradingView MA(13) on 5m bars:
+        - prev_ma13_lot: average lot of last 13 closed bars
+        - live_ma13_lot: average lot of last 12 closed bars + current live bar
+        - prev_ma13_value: average Rp value of last 13 closed bars
         """
         if len(history) < self.ma_period:
-            return None, None
+            return None, None, None
         prev_window = history[-self.ma_period:]
         prev_ma = sum(b["bar_lot"] for b in prev_window) / self.ma_period
+        prev_ma_val = sum(b["bar_value"] for b in prev_window) / self.ma_period
         live_window = history[-(self.ma_period - 1):] if self.ma_period > 1 else []
         live_ma = (sum(b["bar_lot"] for b in live_window) + current_lot) / self.ma_period
-        return prev_ma, live_ma
+        return prev_ma, live_ma, prev_ma_val
 
     def update(self, rows, now_dt=None):
         """
@@ -118,6 +120,7 @@ class VolumeSurgeTracker:
                 val_bio = safe_number(row.get("Value (Bio)"))
                 cum_val = val_bio * 1_000_000_000.0 if val_bio is not None else None
             price = safe_number(row.get("Last Price", row.get("Close")))
+            daily_open = safe_number(row.get("Daily Open", row.get("Open")))
 
             if cum_vol is None or cum_val is None or price is None or price <= 0:
                 continue
@@ -153,7 +156,10 @@ class VolumeSurgeTracker:
                     else:
                         base_vol = cum_vol
                         base_val = cum_val
-                    open_p = price
+                    if bar_slot == "09:00" and daily_open is not None and daily_open > 0:
+                        open_p = daily_open
+                    else:
+                        open_p = price
 
                 st = {
                     "trade_date": trade_date,
@@ -204,6 +210,8 @@ class VolumeSurgeTracker:
                 st["cum_volume"] = max(st["cum_volume"], cum_vol)
                 st["cum_value"] = max(st["cum_value"], cum_val)
                 st["close_price"] = price
+                if bar_slot == "09:00" and daily_open is not None and daily_open > 0:
+                    st["open_price"] = daily_open
                 st["bar_lot"] = max(0.0, st["cum_volume"] - st["base_cum_vol"]) / 100.0
                 st["bar_value"] = max(0.0, st["cum_value"] - st["base_cum_val"])
 
@@ -223,7 +231,7 @@ class VolumeSurgeTracker:
                 })
 
             history_list = list(hist)
-            prev_ma13_lot, live_ma13_lot = self._compute_prev_and_live_ma(history_list, st["bar_lot"])
+            prev_ma13_lot, live_ma13_lot, prev_ma13_value = self._compute_prev_and_live_ma(history_list, st["bar_lot"])
             ma_ratio = (
                 live_ma13_lot / prev_ma13_lot
                 if (prev_ma13_lot and prev_ma13_lot > 0 and live_ma13_lot is not None)
@@ -239,12 +247,19 @@ class VolumeSurgeTracker:
                 "bar_lot": round(st["bar_lot"], 1),
                 "bar_value_bio": round(st["bar_value"] / 1_000_000_000.0, 2),
                 "prev_ma13_lot": round(prev_ma13_lot, 1) if prev_ma13_lot is not None else None,
+                "prev_ma13_value_mio": round(prev_ma13_value / 1_000_000.0, 1) if prev_ma13_value is not None else None,
                 "ma13_lot": round(live_ma13_lot, 1) if live_ma13_lot is not None else None,
                 "ratio": round(ma_ratio, 2) if ma_ratio is not None else None,
                 "bar_ratio": round(bar_ratio, 2) if bar_ratio is not None else None,
             }
 
-            if prev_ma13_lot is None or prev_ma13_lot <= self.min_ma13_lot or live_ma13_lot is None:
+            if (
+                prev_ma13_lot is None
+                or prev_ma13_lot <= 0
+                or prev_ma13_value is None
+                or prev_ma13_value < self.min_ma13_value_rp
+                or live_ma13_lot is None
+            ):
                 continue
 
             avg_13d = safe_number(row.get("Avg Value 13D", row.get("Avg Value 30D")))
@@ -263,7 +278,14 @@ class VolumeSurgeTracker:
             bar_open = st.get("open_price") or 0.0
             is_green = bar_open > 0 and price > bar_open
             ma_jump_ok = ma_ratio is not None and ma_ratio >= self.min_ratio
-            bar_surge_ok = bar_ratio is not None and bar_ratio >= self.min_bar_surge_ratio
+
+            prev_bar = history_list[-1]
+            prev_bar_open = prev_bar.get("open_price") or 0.0
+            prev_bar_close = prev_bar.get("close_price") or 0.0
+            prev_bar_green = prev_bar_open > 0 and prev_bar_close > prev_bar_open
+            prev_bar_surge_ok = prev_bar["bar_lot"] >= (self.min_bar_surge_ratio * prev_ma13_lot)
+            cur_bar_surge_ok = bar_ratio is not None and bar_ratio >= self.min_bar_surge_ratio
+            bar_surge_ok = prev_bar_green and prev_bar_surge_ok and cur_bar_surge_ok
 
             if (ma_jump_ok or bar_surge_ok) and value_ok and is_green:
                 if self.last_alert_slot.get(ticker) == bar_slot:

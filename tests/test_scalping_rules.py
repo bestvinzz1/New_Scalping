@@ -467,7 +467,7 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
                         "bar_slot": slot,
                         "ticker": "TMPO",
                         "bar_lot": 4000.0,
-                        "bar_value": 100_000_000.0,
+                        "bar_value": 160_000_000.0,
                         "open_price": 244.0,
                         "close_price": 246.0,
                         "cum_volume": (i + 1) * 400_000.0,
@@ -516,7 +516,7 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
                 "bar_slot": f"{14 + (i * 5) // 60:02d}:{(i * 5) % 60:02d}",
                 "ticker": "FPNI",
                 "bar_lot": 778.0,
-                "bar_value": 30_000_000.0,
+                "bar_value": 155_000_000.0,
                 "open_price": 420.0,
                 "close_price": 424.0,
             }
@@ -590,16 +590,16 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
         self.assertGreater(res["events"][0]["val_ratio_13d"], 3.0)
         self.assertGreaterEqual(res["events"][0]["ma_ratio"], 2.0)
 
-        # Low MA13 (<= 100 lot) must be blocked even with > 3x Avg13D
+        # Low MA13 value (< 150M Rp) must be blocked even when bar_lot > 100 and > 3x Avg13D
         low_bars = [
             {
                 "trade_date": "2026-12-01",
                 "bar_slot": f"{14 + (i * 5) // 60:02d}:{(i * 5) % 60:02d}",
                 "ticker": "TINY",
-                "bar_lot": 80.0,
-                "bar_value": 1_000_000.0,
+                "bar_lot": 500.0,
+                "bar_value": 50_000_000.0,
                 "open_price": 100.0,
-                "close_price": 100.0,
+                "close_price": 102.0,
             }
             for i in range(13)
         ]
@@ -608,8 +608,9 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
         res_low = t_low.update([{"Ticker": "TINY", "Last Price": 110.0, "Daily Volume": 4_000_000.0, "Value": 430_000_000.0, "Avg Value 13D": 100_000_000.0}], now_dt=datetime(2026, 12, 2, 9, 2, 0).astimezone())
         self.assertEqual(res_low["events"], [])
 
-        # Bar 13:45 with bar_lot >= 3.0x prev_ma13 must ALSO fire as OR even when live_ma13 < 2.0x prev_ma13
-        bar3x_seed = [
+        # Bar surge 1.75x requires 2 consecutive green candles >= 1.75x prev_ma13_lot
+        # and fires immediately on the 2nd live bar before 5-minute close.
+        bar2c_seed = [
             {
                 "trade_date": "2026-12-01",
                 "bar_slot": f"{14 + (i * 5) // 60:02d}:{(i * 5) % 60:02d}",
@@ -621,26 +622,76 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             }
             for i in range(13)
         ]
-        t_3x = VolumeSurgeTracker(initial_bars=bar3x_seed)
-        t_3x.update([{
+        t_2c = VolumeSurgeTracker(initial_bars=bar2c_seed)
+        # Bar 1 (15:25): +8,000 lot (2.0x >= 1.75x, ma_ratio = 1.08x < 2.0x), green 410->418.
+        # Only 1 candle so far -> must NOT fire yet!
+        t_2c.update([{
             "Ticker": "SUPA",
-            "Last Price": 420.0,
+            "Last Price": 410.0,
             "Daily Volume": 10_000_000.0,
             "Value": 4_100_000_000.0,
             "Avg Value 13D": 3_500_000_000.0,
-        }], now_dt=datetime(2026, 12, 2, 15, 30, 10).astimezone())
-        # +20,000 lot (bar_ratio = 20000/4000 = 5.0x >= 3x, live_ma13 = (12*4000 + 20000)/13 = 5230.8 -> ma_ratio = 1.31x < 2.0x),
-        # bar_val = 2.1B (>=2B), green 420->428 -> FIRES!
-        res_3x = t_3x.update([{
+        }], now_dt=datetime(2026, 12, 2, 15, 25, 10).astimezone())
+        res_c1 = t_2c.update([{
             "Ticker": "SUPA",
-            "Last Price": 428.0,
-            "Daily Volume": 12_000_000.0,
+            "Last Price": 418.0,
+            "Daily Volume": 10_800_000.0,
             "Value": 6_200_000_000.0,
             "Avg Value 13D": 3_500_000_000.0,
-        }], now_dt=datetime(2026, 12, 2, 15, 33, 0).astimezone())
-        self.assertEqual(len(res_3x["events"]), 1)
-        self.assertGreaterEqual(res_3x["events"][0]["bar_ratio"], 3.0)
-        self.assertLess(res_3x["events"][0]["ma_ratio"], 2.0)
+        }], now_dt=datetime(2026, 12, 2, 15, 29, 0).astimezone())
+        self.assertEqual(res_c1["events"], [])
+
+        # Bar 2 (15:30): closes 15:25 bar into hist, starts 15:30 live bar at 420 -> +7,600 lot
+        # (bar_ratio ~ 1.76x >= 1.75x, ma_ratio < 2.0x), green 420->428, bar_val = 2.1B -> FIRES immediately at 15:31!
+        t_2c.update([{
+            "Ticker": "SUPA",
+            "Last Price": 420.0,
+            "Daily Volume": 10_800_000.0,
+            "Value": 6_200_000_000.0,
+            "Avg Value 13D": 3_500_000_000.0,
+        }], now_dt=datetime(2026, 12, 2, 15, 30, 10).astimezone())
+        res_c2 = t_2c.update([{
+            "Ticker": "SUPA",
+            "Last Price": 428.0,
+            "Daily Volume": 11_560_000.0,
+            "Value": 8_300_000_000.0,
+            "Avg Value 13D": 3_500_000_000.0,
+        }], now_dt=datetime(2026, 12, 2, 15, 31, 0).astimezone())
+        self.assertEqual(len(res_c2["events"]), 1)
+        self.assertGreaterEqual(res_c2["events"][0]["bar_ratio"], 1.75)
+        self.assertLess(res_c2["events"][0]["ma_ratio"], 2.0)
+
+        # If candle 1 was RED (close < open), candle 2 green >= 1.75x must NOT fire via bar_surge
+        t_red1 = VolumeSurgeTracker(initial_bars=bar2c_seed)
+        t_red1.update([{
+            "Ticker": "SUPA",
+            "Last Price": 418.0,
+            "Daily Volume": 10_000_000.0,
+            "Value": 4_100_000_000.0,
+            "Avg Value 13D": 3_500_000_000.0,
+        }], now_dt=datetime(2026, 12, 2, 15, 25, 10).astimezone())
+        t_red1.update([{
+            "Ticker": "SUPA",
+            "Last Price": 414.0,
+            "Daily Volume": 10_800_000.0,
+            "Value": 6_200_000_000.0,
+            "Avg Value 13D": 3_500_000_000.0,
+        }], now_dt=datetime(2026, 12, 2, 15, 29, 0).astimezone())
+        t_red1.update([{
+            "Ticker": "SUPA",
+            "Last Price": 414.0,
+            "Daily Volume": 10_800_000.0,
+            "Value": 6_200_000_000.0,
+            "Avg Value 13D": 3_500_000_000.0,
+        }], now_dt=datetime(2026, 12, 2, 15, 30, 10).astimezone())
+        res_red1 = t_red1.update([{
+            "Ticker": "SUPA",
+            "Last Price": 420.0,
+            "Daily Volume": 11_560_000.0,
+            "Value": 8_300_000_000.0,
+            "Avg Value 13D": 3_500_000_000.0,
+        }], now_dt=datetime(2026, 12, 2, 15, 31, 0).astimezone())
+        self.assertEqual(res_red1["events"], [])
 
         # Lunch break (12:00-13:29) scans must NOT create 0-volume bars
         res_lunch = tracker.update([{
@@ -652,6 +703,37 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
         }], now_dt=datetime(2026, 12, 2, 12, 30, 0).astimezone())
         self.assertEqual(res_lunch["dirty_bars"], [])
         self.assertEqual(res_lunch["events"], [])
+
+        # Market open 09:00 bar must use Daily Open (not first scan's Last Price) so a red candle
+        # bouncing off intraday low (Open 9575 -> Low 9500 -> Close 9525) does NOT fire as green!
+        aadi_seed = [
+            {
+                "trade_date": "2026-12-04",
+                "bar_slot": f"{14 + (i * 5) // 60:02d}:{(i * 5) % 60:02d}",
+                "ticker": "AADI",
+                "bar_lot": 3300.0,
+                "bar_value": 3_200_000_000.0,
+                "open_price": 9900.0,
+                "close_price": 9950.0,
+            }
+            for i in range(13)
+        ]
+        t_open = VolumeSurgeTracker(initial_bars=aadi_seed)
+        t_open.update([{
+            "Ticker": "AADI",
+            "Daily Open": 9575.0,
+            "Last Price": 9500.0,
+            "Daily Volume": 1_000_000.0,
+            "Value": 9_525_000_000.0,
+        }], now_dt=datetime(2026, 12, 7, 9, 0, 10).astimezone())
+        res_open_red = t_open.update([{
+            "Ticker": "AADI",
+            "Daily Open": 9575.0,
+            "Last Price": 9525.0,
+            "Daily Volume": 3_426_000.0,
+            "Value": 32_600_000_000.0,
+        }], now_dt=datetime(2026, 12, 7, 9, 1, 0).astimezone())
+        self.assertEqual(res_open_red["events"], [])
 
     def test_summarize_rank_buckets_groups_top_10_20_30(self):
         import pandas as pd
@@ -670,6 +752,110 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
         self.assertEqual(by_label["Top 11 - 20"]["Total Return (%)"], -3.0)
         self.assertEqual(by_label["Top 21 - 30"]["Total"], 0)
         self.assertEqual(by_label["Rank > 30"]["Total Return (%)"], 1.5)
+
+    def test_market_cap_filter_blocks_below_1_trillion_in_screening_service(self):
+        from unittest.mock import patch
+        from services.market_cap_filter import MarketCapFilter
+        from services.screening_service import ScreeningService
+
+        fake_yahoo = {
+            "BIGC": (2_000_000_000.0, 2_000_000_000_000.0),   # 2T -> pass
+            "SMAL": (500_000_000.0, 400_000_000_000.0),       # 0.4T -> block
+            "NONE": (None, None),                              # missing -> fail-open
+        }
+        calls = {"count": 0}
+
+        def fetcher(ticker):
+            calls["count"] += 1
+            return fake_yahoo.get(ticker, (None, None))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test_market.db"
+            mcap_filter = MarketCapFilter(database_file=db_path, fetcher=fetcher)
+            service = ScreeningService(market_cap_filter=mcap_filter)
+
+            def make_row(ticker, price=1000.0):
+                return {
+                    "Ticker": ticker,
+                    "Last Price": price,
+                    "Value": 5_000_000_000.0,
+                    "Volatility ATR %": 5.0,
+                    "STK(ATR)": 0.5,
+                    "CMP(ATR)": 0.2,
+                    "Composite %": 30.0,
+                    "EXIT": 0,
+                }
+
+            rows = [make_row("BIGC"), make_row("SMAL"), make_row("NONE"), make_row("ACTV")]
+            with patch.object(ScreeningService, "current_hhmmss", return_value=100000):
+                # ACTV is already active -> must pass even if not in fake_yahoo or < 1T
+                state_rows, _ = service.process(rows, active_tickers=["ACTV"])
+                tickers_out = [r["Ticker"] for r in state_rows]
+
+                self.assertIn("ACTV", tickers_out)
+                self.assertIn("BIGC", tickers_out)
+                self.assertIn("NONE", tickers_out)
+                self.assertNotIn("SMAL", tickers_out)
+
+                # Second scan must use in-memory cache without calling fetcher again for BIGC/SMAL
+                prev_calls = calls["count"]
+                service.process([make_row("BIGC"), make_row("SMAL")], active_tickers=[])
+                self.assertEqual(calls["count"], prev_calls)
+
+            # New instance reading from SQLite DB must also skip fetcher for BIGC/SMAL
+            mcap_filter2 = MarketCapFilter(database_file=db_path, fetcher=fetcher)
+            self.assertTrue(mcap_filter2.passes("BIGC", last_price=1000.0))
+            self.assertFalse(mcap_filter2.passes("SMAL", last_price=800.0))
+            self.assertEqual(calls["count"], prev_calls)
+
+    def test_watchlist_entry_conditions_rules(self):
+        from services.screening_service import ScreeningService
+
+        base = {
+            "Ticker": "TEST",
+            "Last Price": 1050.0,
+            "MA8 Daily": 1000.0,
+            "MA13 Daily": 980.0,
+            "Prev High": 1040.0,
+            "Prev Low": 990.0,
+            "Prev2 Low": 980.0,
+            "VMA13 Prev": 1_000_000.0,
+            "Daily Volume": 5_000_000.0,
+            "Avg Value 13D": 5_000_000_000.0,  # < 10B -> needs 5x VMA13
+            "IHSG New Low?": 0,
+        }
+        self.assertTrue(ScreeningService.watchlist_entry_conditions(base))
+
+        # 1. IHSG New Low -> must break Prev High (Last Price > Prev High)
+        ihsg_nl_fail = {**base, "IHSG New Low?": 1, "Last Price": 1040.0}
+        self.assertFalse(ScreeningService.watchlist_entry_conditions(ihsg_nl_fail))
+        ihsg_nl_ok = {**base, "IHSG New Low?": 1, "Last Price": 1045.0}
+        self.assertTrue(ScreeningService.watchlist_entry_conditions(ihsg_nl_ok))
+
+        # 2. Price must be above BOTH MA8 and MA13
+        below_ma8 = {**base, "Last Price": 1000.0}
+        self.assertFalse(ScreeningService.watchlist_entry_conditions(below_ma8))
+        below_ma13 = {**base, "MA8 Daily": 950.0, "MA13 Daily": 1060.0}
+        self.assertFalse(ScreeningService.watchlist_entry_conditions(below_ma13))
+
+        # 3. Yesterday broke H-2 low -> Skip
+        prev_broke_low = {**base, "Prev Low": 975.0, "Prev2 Low": 980.0}
+        self.assertFalse(ScreeningService.watchlist_entry_conditions(prev_broke_low))
+
+        # 4. Volume surge tiers vs VMA13 Prev
+        # < 10B -> needs 5x
+        tier1_fail = {**base, "Avg Value 13D": 8_000_000_000.0, "Daily Volume": 4_999_999.0}
+        self.assertFalse(ScreeningService.watchlist_entry_conditions(tier1_fail))
+        # 10B - 50B -> needs 2.5x
+        tier2_fail = {**base, "Avg Value 13D": 25_000_000_000.0, "Daily Volume": 2_400_000.0}
+        tier2_ok = {**base, "Avg Value 13D": 25_000_000_000.0, "Daily Volume": 2_500_000.0}
+        self.assertFalse(ScreeningService.watchlist_entry_conditions(tier2_fail))
+        self.assertTrue(ScreeningService.watchlist_entry_conditions(tier2_ok))
+        # > 50B -> needs 1.25x
+        tier3_fail = {**base, "Avg Value 13D": 60_000_000_000.0, "Daily Volume": 1_200_000.0}
+        tier3_ok = {**base, "Avg Value 13D": 60_000_000_000.0, "Daily Volume": 1_250_000.0}
+        self.assertFalse(ScreeningService.watchlist_entry_conditions(tier3_fail))
+        self.assertTrue(ScreeningService.watchlist_entry_conditions(tier3_ok))
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 from datetime import datetime
 from pathlib import Path
 
+from services.market_cap_filter import MarketCapFilter
 from services.scalping_rules import compute_cmp_atr_ratio, compute_stk_atr_ratio
 
 
@@ -32,8 +33,11 @@ class ScreeningService:
     3. Menghasilkan daftar alert Close = High.
     """
 
-    def __init__(self):
+    def __init__(self, market_cap_filter=None):
         self.last_stats = {}
+        self.market_cap_filter = (
+            market_cap_filter if market_cap_filter is not None else MarketCapFilter()
+        )
 
     @staticmethod
     def number(row, column, default=0.0):
@@ -89,6 +93,53 @@ class ScreeningService:
             return stk_atr >= 0.375 - 1e-9
 
         return stk_atr >= (1.5 * cmp_atr) - 1e-9
+
+    @classmethod
+    def watchlist_entry_conditions(cls, row):
+        """
+        Aturan tambahan ScalpingFilter Watchlist untuk kandidat baru:
+        1. Jika IHSG New Low (Low < Prev Low), harga saat ini wajib > Prev High (H-1).
+        2. Harga saat ini wajib di atas MA8 dan MA13.
+        3. Jika candle kemarin break low H-2 (Prev Low < Prev2 Low) -> Skip.
+        4. Volume Surge vs VMA13 Prev berdasarkan Avg Value 13D:
+           - < 10 Miliar  : >= 5.0x VMA13 Prev
+           - 10-50 Miliar : >= 2.5x VMA13 Prev
+           - > 50 Miliar  : >= 1.25x VMA13 Prev
+        """
+        last_price = cls.number(row, "Last Price", cls.number(row, "Close", 0.0))
+
+        if last_price > 0:
+            if cls.number(row, "IHSG New Low?", 0.0) == 1:
+                prev_high = cls.number(row, "Prev High", 0.0)
+                if prev_high > 0 and last_price <= prev_high:
+                    return False
+
+            ma8 = cls.number(row, "MA8 Daily", 0.0)
+            ma13 = cls.number(row, "MA13 Daily", 0.0)
+            if ma8 > 0 and last_price <= ma8:
+                return False
+            if ma13 > 0 and last_price <= ma13:
+                return False
+
+        prev_low = cls.number(row, "Prev Low", 0.0)
+        prev2_low = cls.number(row, "Prev2 Low", 0.0)
+        if prev_low > 0 and prev2_low > 0 and prev_low < prev2_low:
+            return False
+
+        vma13 = cls.number(row, "VMA13 Prev", 0.0)
+        avg_13d = cls.avg_value_13d(row)
+        if vma13 > 0 and avg_13d > 0:
+            daily_vol = cls.number(row, "Daily Volume", cls.number(row, "Volume", 0.0))
+            if avg_13d < 10_000_000_000:
+                required_mult = 5.0
+            elif avg_13d <= 50_000_000_000:
+                required_mult = 2.5
+            else:
+                required_mult = 1.25
+            if daily_vol < (required_mult * vma13):
+                return False
+
+        return True
 
     @staticmethod
     def current_hhmmss():
@@ -212,12 +263,23 @@ class ScreeningService:
 
             close_high = self.is_close_high(row)
 
-            # Saham baru harus memenuhi seluruh filter (Dynamic Candle + Value Sesi 1/2).
+            # Saham baru harus memenuhi seluruh filter (Dynamic Candle + Value Sesi 1/2 + Watchlist Rules).
             value_ok = in_session and self.passes_value_13d(row)
-            entry_ok = self.entry_conditions(row) and value_ok
+            entry_ok = (
+                self.entry_conditions(row)
+                and value_ok
+                and self.watchlist_entry_conditions(row)
+            )
 
             # EXIT dari AFL tidak boleh membuat saham baru masuk.
             if not entry_ok or exit_signal:
+                continue
+
+            # Filter Market Cap >= 1 Triliun hanya untuk kandidat baru masuk Buy List.
+            last_price = self.number(row, "Last Price", self.number(row, "Close", 0.0))
+            if self.market_cap_filter is not None and not self.market_cap_filter.passes(
+                ticker, last_price=last_price
+            ):
                 continue
 
             state_rows.append(row)
