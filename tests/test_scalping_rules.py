@@ -814,17 +814,29 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
         base = {
             "Ticker": "TEST",
             "Last Price": 1050.0,
+            "DEBUG Daily Low": 995.0,
             "MA8 Daily": 1000.0,
             "MA13 Daily": 980.0,
             "Prev High": 1040.0,
             "Prev Low": 990.0,
-            "Prev2 Low": 980.0,
             "VMA13 Prev": 1_000_000.0,
             "Daily Volume": 5_000_000.0,
-            "Avg Value 13D": 5_000_000_000.0,  # < 10B -> needs 5x VMA13
+            "Avg Value 13D": 5_000_000_000.0,  # < 10B -> mult 5x, target 5m = (5B/20)*5 = 1.25B
+            "_max_5m_value_today": 1_250_000_000.0,
             "IHSG New Low?": 0,
+            "Volatility ATR %": 5.0,
+            "Today %": 2.0,
+            "STK(ATR)": 0.5,
+            "CMP(ATR)": 0.2,
         }
+        self.assertTrue(ScreeningService.entry_conditions(base))
         self.assertTrue(ScreeningService.watchlist_entry_conditions(base))
+
+        # 0. ATR 4% - <5% requires Today % >= 3.0%
+        atr45_fail = {**base, "Volatility ATR %": 4.5, "Today %": 2.9}
+        atr45_ok = {**base, "Volatility ATR %": 4.5, "Today %": 3.0}
+        self.assertFalse(ScreeningService.entry_conditions(atr45_fail))
+        self.assertTrue(ScreeningService.entry_conditions(atr45_ok))
 
         # 1. IHSG New Low -> must break Prev High (Last Price > Prev High)
         ihsg_nl_fail = {**base, "IHSG New Low?": 1, "Last Price": 1040.0}
@@ -838,24 +850,68 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
         below_ma13 = {**base, "MA8 Daily": 950.0, "MA13 Daily": 1060.0}
         self.assertFalse(ScreeningService.watchlist_entry_conditions(below_ma13))
 
-        # 3. Yesterday broke H-2 low -> Skip
-        prev_broke_low = {**base, "Prev Low": 975.0, "Prev2 Low": 980.0}
-        self.assertFalse(ScreeningService.watchlist_entry_conditions(prev_broke_low))
+        # 3. Daily Low must NOT be lower than Prev Low (Daily Low < Prev Low -> Skip)
+        broke_prev_low = {**base, "DEBUG Daily Low": 985.0, "Prev Low": 990.0}
+        self.assertFalse(ScreeningService.watchlist_entry_conditions(broke_prev_low))
 
-        # 4. Volume surge tiers vs VMA13 Prev
-        # < 10B -> needs 5x
-        tier1_fail = {**base, "Avg Value 13D": 8_000_000_000.0, "Daily Volume": 4_999_999.0}
-        self.assertFalse(ScreeningService.watchlist_entry_conditions(tier1_fail))
-        # 10B - 50B -> needs 2.5x
-        tier2_fail = {**base, "Avg Value 13D": 25_000_000_000.0, "Daily Volume": 2_400_000.0}
-        tier2_ok = {**base, "Avg Value 13D": 25_000_000_000.0, "Daily Volume": 2_500_000.0}
-        self.assertFalse(ScreeningService.watchlist_entry_conditions(tier2_fail))
-        self.assertTrue(ScreeningService.watchlist_entry_conditions(tier2_ok))
-        # > 50B -> needs 1.25x
-        tier3_fail = {**base, "Avg Value 13D": 60_000_000_000.0, "Daily Volume": 1_200_000.0}
-        tier3_ok = {**base, "Avg Value 13D": 60_000_000_000.0, "Daily Volume": 1_250_000.0}
-        self.assertFalse(ScreeningService.watchlist_entry_conditions(tier3_fail))
-        self.assertTrue(ScreeningService.watchlist_entry_conditions(tier3_ok))
+        # 4. 5-minute Value >= (Avg13D / 20) * mult AND 5-minute Volume >= mult * 5m prev_ma13_lot
+        from services.volume_surge_tracker import VolumeSurgeTracker
+
+        self.assertFalse(ScreeningService.watchlist_entry_conditions({**base, "_watchlist_5m_surge_ok": False}))
+        self.assertTrue(ScreeningService.watchlist_entry_conditions({**base, "_watchlist_5m_surge_ok": True}))
+
+        # Test VolumeSurgeTracker.metrics["watchlist_5m_surge_ok"] across all 3 tiers
+        seed_5m = [
+            {
+                "trade_date": "2026-12-07",
+                "bar_slot": f"{14 + (i * 5) // 60:02d}:{(i * 5) % 60:02d}",
+                "ticker": "WL5M",
+                "bar_lot": 1000.0,
+                "bar_value": 200_000_000.0,
+                "open_price": 1000.0,
+                "close_price": 1005.0,
+            }
+            for i in range(13)
+        ]
+
+        # Tier 2 (Avg13D = 20B -> mult = 2.5x, target 5m val = (20B/20)*2.5 = 2.5B, target 5m lot = 2.5*1000 = 2500)
+        t_wl = VolumeSurgeTracker(initial_bars=seed_5m)
+        t_wl.update([{
+            "Ticker": "WL5M",
+            "Last Price": 1000.0,
+            "Daily Volume": 1_000_000.0,
+            "Value": 1_000_000_000.0,
+            "Avg Value 13D": 20_000_000_000.0,
+        }], now_dt=datetime(2026, 12, 8, 9, 10, 5).astimezone())
+        # Enough 5m value (2.6B >= 2.5B) but 5m lot only 2000 (< 2500) -> False
+        r_vol_fail = t_wl.update([{
+            "Ticker": "WL5M",
+            "Last Price": 1010.0,
+            "Daily Volume": 1_200_000.0,
+            "Value": 3_600_000_000.0,
+            "Avg Value 13D": 20_000_000_000.0,
+        }], now_dt=datetime(2026, 12, 8, 9, 12, 0).astimezone())
+        self.assertFalse(r_vol_fail["metrics"]["WL5M"]["watchlist_5m_surge_ok"])
+
+        # Now 5m lot = 2600 (>= 2500) AND 5m val = 2.6B (>= 2.5B) -> True!
+        r_ok = t_wl.update([{
+            "Ticker": "WL5M",
+            "Last Price": 1020.0,
+            "Daily Volume": 1_260_000.0,
+            "Value": 3_600_000_000.0,
+            "Avg Value 13D": 20_000_000_000.0,
+        }], now_dt=datetime(2026, 12, 8, 9, 13, 0).astimezone())
+        self.assertTrue(r_ok["metrics"]["WL5M"]["watchlist_5m_surge_ok"])
+
+        # Even on a later 5m bar with low volume, watchlist_5m_surge_ok stays True for the rest of the day
+        r_later = t_wl.update([{
+            "Ticker": "WL5M",
+            "Last Price": 1025.0,
+            "Daily Volume": 1_270_000.0,
+            "Value": 3_610_000_000.0,
+            "Avg Value 13D": 20_000_000_000.0,
+        }], now_dt=datetime(2026, 12, 8, 9, 20, 0).astimezone())
+        self.assertTrue(r_later["metrics"]["WL5M"]["watchlist_5m_surge_ok"])
 
 
 if __name__ == "__main__":

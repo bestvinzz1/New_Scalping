@@ -39,6 +39,7 @@ class VolumeSurgeTracker:
         self.live_state = {}
         self.last_alert_slot = {}
         self.last_alert_at = {}
+        self.watchlist_surge_today = {}
         if initial_bars:
             self.load_initial_bars(initial_bars)
 
@@ -66,6 +67,7 @@ class VolumeSurgeTracker:
         self.live_state.clear()
         self.last_alert_slot.clear()
         self.last_alert_at.clear()
+        self.watchlist_surge_today.clear()
 
     @staticmethod
     def _slot_key(now_dt):
@@ -242,10 +244,48 @@ class VolumeSurgeTracker:
                 if (prev_ma13_lot and prev_ma13_lot > 0)
                 else None
             )
+            today_closed_max = max(
+                (b["bar_value"] for b in history_list if b.get("trade_date") == trade_date),
+                default=0.0,
+            )
+            max_bar_value_today = max(today_closed_max, st["bar_value"])
+            avg_13d = safe_number(row.get("Avg Value 13D", row.get("Avg Value 30D")))
+            watchlist_5m_surge_ok = bool(self.watchlist_surge_today.get(ticker, False))
+            if (
+                not watchlist_5m_surge_ok
+                and avg_13d is not None
+                and avg_13d > 0
+                and prev_ma13_lot is not None
+                and prev_ma13_lot > 0
+            ):
+                if avg_13d < 10_000_000_000:
+                    wl_mult = 5.0
+                elif avg_13d <= 50_000_000_000:
+                    wl_mult = 2.5
+                else:
+                    wl_mult = 1.25
+                target_5m_val = (avg_13d / 20.0) * wl_mult
+                if st["bar_value"] >= target_5m_val and bar_ratio is not None and bar_ratio >= wl_mult:
+                    watchlist_5m_surge_ok = True
+                    self.watchlist_surge_today[ticker] = True
+                else:
+                    for idx_b, b in enumerate(history_list):
+                        if b.get("trade_date") != trade_date or idx_b < self.ma_period:
+                            continue
+                        b_prev_ma = sum(
+                            history_list[k]["bar_lot"] for k in range(idx_b - self.ma_period, idx_b)
+                        ) / self.ma_period
+                        if b_prev_ma > 0 and b["bar_value"] >= target_5m_val and (b["bar_lot"] / b_prev_ma) >= wl_mult:
+                            watchlist_5m_surge_ok = True
+                            self.watchlist_surge_today[ticker] = True
+                            break
+
             metrics[ticker] = {
                 "bar_slot": bar_slot,
                 "bar_lot": round(st["bar_lot"], 1),
                 "bar_value_bio": round(st["bar_value"] / 1_000_000_000.0, 2),
+                "max_bar_value_today": max_bar_value_today,
+                "watchlist_5m_surge_ok": watchlist_5m_surge_ok,
                 "prev_ma13_lot": round(prev_ma13_lot, 1) if prev_ma13_lot is not None else None,
                 "prev_ma13_value_mio": round(prev_ma13_value / 1_000_000.0, 1) if prev_ma13_value is not None else None,
                 "ma13_lot": round(live_ma13_lot, 1) if live_ma13_lot is not None else None,
@@ -262,7 +302,6 @@ class VolumeSurgeTracker:
             ):
                 continue
 
-            avg_13d = safe_number(row.get("Avg Value 13D", row.get("Avg Value 30D")))
             val_ratio_13d = (
                 st["cum_value"] / avg_13d
                 if (avg_13d is not None and avg_13d > 0)

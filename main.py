@@ -1162,6 +1162,17 @@ def main():
                 now_dt=scan_observed_at,
             )
 
+            vol_surge_result = volume_surge_tracker.update(
+                today_rows,
+                now_dt=scan_observed_at,
+            )
+            vol_metrics_by_ticker = vol_surge_result.get("metrics", {})
+            for r_today in today_rows:
+                t_k = str(r_today.get("Ticker", "")).strip().upper()
+                if t_k and t_k in vol_metrics_by_ticker:
+                    r_today["_max_5m_value_today"] = vol_metrics_by_ticker[t_k].get("max_bar_value_today", 0.0)
+                    r_today["_watchlist_5m_surge_ok"] = vol_metrics_by_ticker[t_k].get("watchlist_5m_surge_ok", False)
+
             filtered_rows, close_high_rows = screening.process(
                 scalping_rows,
                 active_tickers=state.previous_map.keys(),
@@ -1346,10 +1357,6 @@ def main():
                             "_haka_signal": m["signal"],
                         })
 
-            vol_surge_result = volume_surge_tracker.update(
-                today_rows,
-                now_dt=scan_observed_at,
-            )
             save_intraday_5m_bars(vol_surge_result["dirty_bars"])
             volume_surge_alerts = vol_surge_result["events"]
 

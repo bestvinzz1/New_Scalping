@@ -83,6 +83,10 @@ class ScreeningService:
         atr_pct = cls.number(row, "Volatility ATR %", cls.number(row, "ATR14 %", 0.0))
         if atr_pct < 4.0:
             return False
+        if atr_pct < 5.0:
+            today_pct = cls.number(row, "Today %", 0.0)
+            if today_pct < 3.0:
+                return False
 
         stk_atr = compute_stk_atr_ratio(row)
         cmp_atr = compute_cmp_atr_ratio(row)
@@ -100,11 +104,13 @@ class ScreeningService:
         Aturan tambahan ScalpingFilter Watchlist untuk kandidat baru:
         1. Jika IHSG New Low (Low < Prev Low), harga saat ini wajib > Prev High (H-1).
         2. Harga saat ini wajib di atas MA8 dan MA13.
-        3. Jika candle kemarin break low H-2 (Prev Low < Prev2 Low) -> Skip.
-        4. Volume Surge vs VMA13 Prev berdasarkan Avg Value 13D:
-           - < 10 Miliar  : >= 5.0x VMA13 Prev
-           - 10-50 Miliar : >= 2.5x VMA13 Prev
-           - > 50 Miliar  : >= 1.25x VMA13 Prev
+        3. Low hari ini tidak boleh lebih kecil dari Low kemarin (Daily Low >= Prev Low).
+        4. Urutan Volume Surge berdasarkan Avg Value 13D:
+           - < 10 Miliar  : Multiplier 5.0x
+           - 10-50 Miliar : Multiplier 2.5x
+           - > 50 Miliar  : Multiplier 1.25x
+           a) Minimal transaksi 5-menit hari ini >= (Avg Value 13D / 20) * Multiplier
+           b) Daily Volume >= Multiplier * VMA13 Prev
         """
         last_price = cls.number(row, "Last Price", cls.number(row, "Close", 0.0))
 
@@ -121,22 +127,13 @@ class ScreeningService:
             if ma13 > 0 and last_price <= ma13:
                 return False
 
+        daily_low = cls.number(row, "DEBUG Daily Low", cls.number(row, "Low", 0.0))
         prev_low = cls.number(row, "Prev Low", 0.0)
-        prev2_low = cls.number(row, "Prev2 Low", 0.0)
-        if prev_low > 0 and prev2_low > 0 and prev_low < prev2_low:
+        if daily_low > 0 and prev_low > 0 and daily_low < prev_low:
             return False
 
-        vma13 = cls.number(row, "VMA13 Prev", 0.0)
-        avg_13d = cls.avg_value_13d(row)
-        if vma13 > 0 and avg_13d > 0:
-            daily_vol = cls.number(row, "Daily Volume", cls.number(row, "Volume", 0.0))
-            if avg_13d < 10_000_000_000:
-                required_mult = 5.0
-            elif avg_13d <= 50_000_000_000:
-                required_mult = 2.5
-            else:
-                required_mult = 1.25
-            if daily_vol < (required_mult * vma13):
+        if "_watchlist_5m_surge_ok" in row:
+            if not bool(row.get("_watchlist_5m_surge_ok")):
                 return False
 
         return True

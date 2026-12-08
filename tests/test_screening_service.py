@@ -97,6 +97,7 @@ class ScreeningServiceTests(unittest.TestCase):
                 "Value": "6000000000",
                 "Avg Value 13D": "4000000000",
                 "Volatility ATR %": "4.0",
+                "Today %": "3.0",
                 "Range %": "1.5",
                 "STK(ATR)": "0.375",
                 "CMP(ATR)": "0.24",
