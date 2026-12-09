@@ -594,7 +594,7 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
         self.assertGreater(res["events"][0]["val_ratio_13d"], 3.0)
         self.assertGreaterEqual(res["events"][0]["ma_ratio"], 2.0)
 
-        # Low MA13 value (< 150M Rp) must be blocked even when bar_lot > 100 and > 3x Avg13D
+        # Low MA13 value (< 75M Rp) must be blocked even when bar_lot > 100 and > 3x Avg13D
         low_bars = [
             {
                 "trade_date": "2026-12-01",
@@ -1007,6 +1007,31 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
         self.assertFalse(tr_lvl["is_trailing_sell"])
         tr_hit = compute_sell_levels(1080, 1100, 950, buy_price=1000, highest_since_buy=1100)
         self.assertTrue(tr_hit["is_trailing_sell"])
+
+        # 6. Cap Today % <= 10.0% on Break H-1 BUY entry (prevent buying at the peak)
+        row_over_10 = dict(base_row, **{"Today %": "10.5"})
+        res_over_10 = BuyListEngine().update(
+            [row_over_10],
+            {"BUMI": row_over_10},
+            now_dt=datetime(2026, 12, 9, 9, 35, 0).astimezone(),
+        )
+        self.assertEqual(res_over_10["new_buys"], [])
+
+        row_at_10 = dict(base_row, **{"Today %": "10.0"})
+        res_at_10 = BuyListEngine().update(
+            [row_at_10],
+            {"BUMI": row_at_10},
+            now_dt=datetime(2026, 12, 9, 9, 35, 0).astimezone(),
+        )
+        self.assertEqual(len(res_at_10["new_buys"]), 1)
+
+        row_prev_close_over_10 = dict(base_row, **{"Prev Close": "180"})  # (204/180 - 1)*100 = +13.33%
+        res_pc_over_10 = BuyListEngine().update(
+            [row_prev_close_over_10],
+            {"BUMI": row_prev_close_over_10},
+            now_dt=datetime(2026, 12, 9, 9, 35, 0).astimezone(),
+        )
+        self.assertEqual(res_pc_over_10["new_buys"], [])
 
 
 if __name__ == "__main__":

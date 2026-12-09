@@ -1,0 +1,108 @@
+========================================================================
+DAFTAR KRITERIA SCREENING -> BUY LIST (SCORING & MARKET REGIME)
+========================================================================
+Tujuan: Memilih kriteria inti untuk sistem scoring yang fleksibel
+berdasarkan kondisi pasar (Bullish / Sideways / Bearish).
+
+------------------------------------------------------------------------
+A. LIKUIDITAS & KELAYAKAN DASAR (FILTER AWAL)
+------------------------------------------------------------------------
+[ ] 1. Minimal Harga Saham
+       Menghindari saham tidur/gocap atau fraksi tick yang terlalu berat.
+[ ] 2. Minimal Value Transaksi
+       Memastikan saham cukup likuid untuk keluar-masuk tanpa slippage besar.
+[ ] 3. Rata-rata Value Transaksi (Konsistensi)
+       Memastikan saham aktif dalam beberapa hari terakhir, bukan ramai sesaat.
+[ ] 4. Spread Bid-Offer Tipis
+       Jarak antara harga antrean beli dan jual tidak terlalu lebar.
+[ ] 5. Batas Fraksi Tick (%)
+       Persentase kenaikan per 1 tick masih wajar.
+
+------------------------------------------------------------------------
+B. VOLUME & ALIRAN UANG (MONEY FLOW)
+------------------------------------------------------------------------
+[ ] 6. Volume Spike (RVOL)
+       Volume hari ini melonjak di atas rata-rata volume (misal > 2x VMA 13).
+[ ] 7. Value Spike
+       Nilai transaksi hari ini melonjak dibanding rata-rata harian.
+[ ] 8. Laju Volume Intraday (Pace)
+       Kecepatan volume di jam berjalan melampaui proyeksi rata-rata harian.
+[ ] 9. Harga di Atas Avg Price / VWAP
+       Rata-rata pembeli hari ini berada dalam posisi profit.
+[ ] 10. Dominasi Volume Hijau (Akumulasi)
+        Total volume hari naik lebih besar dari total volume hari turun.
+[ ] 11. Rata-rata Ukuran Transaksi Membesar
+        Indikasi transaksi didominasi lot besar, bukan hanya ritel kecil.
+[ ] 12. Net Foreign Flow Positif
+        Ada aliran dana masuk bersih dari investor asing (opsional).
+
+------------------------------------------------------------------------
+C. TREND & MOVING AVERAGE (MA)
+------------------------------------------------------------------------
+[ ] 13. Harga di Atas MA Pendek (MA 8 & MA 13)
+        Konfirmasi momentum jangka pendek sedang naik.
+[ ] 14. Susunan MA Searah Naik (Alignment)
+        MA cepat berada di atas MA lambat (MA 8 > MA 13 > MA 21 > MA 50).
+[ ] 15. Kemiringan MA Menanjak (Slope)
+        Garis MA benar-benar mengarah ke atas, bukan mendatar/turun.
+[ ] 16. Tidak Terlalu Jauh dari MA (Anti-FOMO)
+        Harga belum terlalu overextended agar tidak rawan pullback mendadak.
+[ ] 17. MA Sempat Merapat (Squeeze / Kompresi)
+        Garis MA sempat berkumpul rapat (konsolidasi sebelum ledakan).
+
+------------------------------------------------------------------------
+D. PRICE ACTION & KEKUATAN CANDLE
+------------------------------------------------------------------------
+[ ] 18. Posisi Close Dekat High (Candle Kuat)
+        Harga terakhir berada di area atas rentang hariannya (misal > 70-75%).
+[ ] 19. Body Candle Solid
+        Body candle hijau dominan, bukan doji atau ekor atas panjang.
+[ ] 20. Tidak Ada Penolakan Ekor Atas Panjang (Upper Wick)
+        Tekanan jual di area pucuk masih minim.
+[ ] 21. Breakout Resistance / High Sebelumnya
+        Harga menembus puncak beberapa hari/minggu terakhir (atau pre-breakout).
+[ ] 22. Struktur Market Higher High / Higher Low
+        Pola harga membentuk puncak dan lembah yang semakin tinggi.
+
+------------------------------------------------------------------------
+E. MOMENTUM & KEKUATAN RELATIF
+------------------------------------------------------------------------
+[ ] 23. Lebih Kuat dari IHSG (Relative Strength)
+        Pergerakan saham mengungguli performa IHSG (misal STK ATR vs CMP ATR).
+[ ] 24. Zona Momentum Sehat (RSI)
+        Tenaga beli sudah kuat, tapi belum masuk area jenuh beli ekstrem.
+[ ] 25. Belum Menyentuh Batas ARA / Terlalu Tinggi
+        Masih punya ruang gerak naik di hari yang sama.
+
+------------------------------------------------------------------------
+F. RISIKO & RUANG KEUNTUNGAN (RISK-REWARD)
+------------------------------------------------------------------------
+[ ] 26. Volatilitas Harian Ideal (ATR%)
+        Saham cukup lincah untuk profit, tapi tidak terlalu liar/berisiko.
+[ ] 27. Jarak ke Stop Loss Terjangkau
+        Jarak harga entry ke support/SL terdekat masih dalam batas toleransi.
+[ ] 28. Ruang ke Resistance Cukup Lebar (R:R Layak)
+        Potensi target naik lebih besar daripada risiko turun ke SL.
+
+========================================================================
+KONSEP FLEKSIBEL: MARKET REGIME -> SYARAT SCORING
+========================================================================
+Misal dipilih 10 kriteria inti, batas minimum kelulusan menyesuaikan IHSG:
+
+1. Market BULLISH  (IHSG uptrend / di atas MA)
+   -> Syarat diperlonggar: minimal 5 dari 10 kriteria terpenuhi
+      (tujuan: menangkap momentum lebih cepat untuk entry).
+
+2. Market SIDEWAYS / NETRAL
+   -> Syarat menengah: minimal 6-7 dari 10 kriteria terpenuhi.
+
+3. Market BEARISH  (IHSG downtrend / di bawah MA)
+   -> Syarat diperketat: minimal 8-9 dari 10 kriteria terpenuhi
+      (tujuan: hanya saham paling kuat & valid yang masuk watchlist).
+
+========================================================================
+CATATAN DISKUSI / PILIHAN KRITERIA INTI:
+========================================================================
+- 
+- 
+- 

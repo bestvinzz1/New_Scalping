@@ -10,6 +10,9 @@ from services.scalping_rules import (
 )
 
 
+MAX_BUY_TODAY_PCT = 10.0
+
+
 class BuyListEngine:
     """Manage active BUY positions independently from the Scalping Filter List."""
 
@@ -190,6 +193,14 @@ class BuyListEngine:
             # Aturan 3: Wajib Break H-1 (Last Price > Prev High).
             prev_high = safe_number(row.get("Prev High"))
             if prev_high is not None and prev_high > 0 and (last_price is None or last_price <= prev_high):
+                continue
+            # Aturan 4: Batasi kenaikan hari ini <= 10% (mencegah buy di pucuk).
+            today_pct = safe_number(row.get("Today %"))
+            if today_pct is None and last_price is not None:
+                prev_close = safe_number(row.get("Prev Close", row.get("Previous Close")))
+                if prev_close is not None and prev_close > 0:
+                    today_pct = ((last_price / prev_close) - 1.0) * 100.0
+            if today_pct is not None and today_pct > MAX_BUY_TODAY_PCT:
                 continue
             high_price = safe_number(row.get("DEBUG Daily High", row.get("High")))
             low_price = safe_number(row.get("DEBUG Daily Low", row.get("Low")))
