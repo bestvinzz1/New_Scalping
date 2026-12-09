@@ -127,9 +127,8 @@ class ScreeningService:
             if ma13 > 0 and last_price <= ma13:
                 return False
 
-        daily_low = cls.number(row, "DEBUG Daily Low", cls.number(row, "Low", 0.0))
         prev_low = cls.number(row, "Prev Low", 0.0)
-        if daily_low > 0 and prev_low > 0 and daily_low < prev_low:
+        if last_price > 0 and prev_low > 0 and last_price <= prev_low:
             return False
 
         if "_watchlist_5m_surge_ok" in row:

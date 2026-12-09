@@ -42,6 +42,7 @@ from core.database import (
     clear_buy_list_state,
     save_buy_sell_events,
     save_haka_haki_events,
+    load_today_haki_counts,
     save_intraday_5m_bars,
     load_recent_5m_bars,
     prune_intraday_5m_bars,
@@ -922,7 +923,9 @@ def main():
         active_buys=load_buy_list_state(),
         blocked_tickers=load_buy_list_blocked_tickers(),
     )
-    haka_tracker = HakaHakiTracker()
+    haka_tracker = HakaHakiTracker(
+        initial_haki_counts=load_today_haki_counts(),
+    )
     volume_surge_tracker = VolumeSurgeTracker(
         initial_bars=load_recent_5m_bars(days=2),
     )
@@ -1282,6 +1285,8 @@ def main():
                 today_rows_by_ticker=today_rows_by_ticker,
                 now_dt=scan_observed_at,
                 haki_tickers=haki_sell_tickers,
+                reentry_tickers=state.reentered_tickers,
+                haki_counts=haka_result.get("haki_counts"),
             )
             if buy_events["stoploss_tickers"]:
                 sl_outs = state.force_exit_tickers(

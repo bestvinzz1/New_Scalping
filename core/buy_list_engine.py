@@ -25,7 +25,15 @@ class BuyListEngine:
         self.active_buys.clear()
         self.blocked_tickers.clear()
 
-    def update(self, filter_rows, today_rows_by_ticker=None, now_dt=None, haki_tickers=None):
+    def update(
+        self,
+        filter_rows,
+        today_rows_by_ticker=None,
+        now_dt=None,
+        haki_tickers=None,
+        reentry_tickers=None,
+        haki_counts=None,
+    ):
         """
         Evaluate BUY entries from Scalping Filter List and SELL rules for active Buy positions.
 
@@ -43,6 +51,16 @@ class BuyListEngine:
             str(t).strip().upper()
             for t in (haki_tickers or ())
             if str(t).strip()
+        }
+        reentry_set = {
+            str(t).strip().upper()
+            for t in (reentry_tickers or ())
+            if str(t).strip()
+        }
+        haki_count_map = {
+            str(t).strip().upper(): int(c)
+            for t, c in (haki_counts or {}).items()
+            if str(t).strip() and c
         }
 
         filter_by_ticker = {}
@@ -99,8 +117,7 @@ class BuyListEngine:
                 sell_reason = market_row.get("_exit_reason") or "SESI2_VALUE_FILTER"
 
             if sell_reason:
-                if sell_reason in ("TRAILING_SELL", "STOPLOSS_3PCT", "HAKI_SPIKE"):
-                    self.blocked_tickers.add(ticker)
+                self.blocked_tickers.add(ticker)
                 return_pct = ((last_price / buy_price) - 1) * 100 if last_price and buy_price else None
                 try:
                     duration_seconds = (now_dt - datetime.fromisoformat(prev["buy_time"])).total_seconds()
@@ -152,13 +169,28 @@ class BuyListEngine:
             next_active[ticker] = updated
 
         # 2. Check Scalping Filter List for new BUY entries.
+        # Aturan 1: Hindari Buy List di 30 menit pertama (09:00:00 - 09:29:59).
+        hhmmss = now_dt.hour * 10000 + now_dt.minute * 100 + now_dt.second
+        allow_new_buys = not (90000 <= hhmmss < 93000)
+
         for ticker, row in filter_by_ticker.items():
+            if not allow_new_buys:
+                break
             if ticker in next_active or ticker in stoploss_tickers or ticker in self.blocked_tickers:
+                continue
+            # Aturan 2: Hindari Re-entry hari yang sama & saham yang kena HAKI > 2x.
+            if ticker in reentry_set or str(row.get("_event", "")).strip().upper() == "RE-ENTRY":
+                continue
+            if haki_count_map.get(ticker, 0) > 2:
                 continue
             if safe_number(row.get("EXIT", 0)) == 1:
                 continue
 
             last_price = safe_number(row.get("Last Price", row.get("Close")))
+            # Aturan 3: Wajib Break H-1 (Last Price > Prev High).
+            prev_high = safe_number(row.get("Prev High"))
+            if prev_high is not None and prev_high > 0 and (last_price is None or last_price <= prev_high):
+                continue
             high_price = safe_number(row.get("DEBUG Daily High", row.get("High")))
             low_price = safe_number(row.get("DEBUG Daily Low", row.get("Low")))
             avg_price = compute_avg_price(row)

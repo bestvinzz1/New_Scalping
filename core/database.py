@@ -2670,6 +2670,26 @@ def save_haka_haki_events(events, database_file=None):
     finally:
         connection.close()
 
+
+def load_today_haki_counts(trade_date=None, database_file=None):
+    """Return {ticker: count} of today's HAKI_SPIKE alerts from haka_haki_events."""
+    target_date = trade_date or datetime.now().astimezone().strftime("%Y-%m-%d")
+    connection = get_connection(database_file)
+    try:
+        rows = connection.execute(
+            """
+            SELECT ticker, COUNT(*) AS cnt
+            FROM haka_haki_events
+            WHERE signal_type = 'HAKI_SPIKE' AND event_time LIKE ?
+            GROUP BY ticker
+            """,
+            (f"{target_date}%",),
+        ).fetchall()
+        return {str(r[0]).strip().upper(): int(r[1]) for r in rows if r[0]}
+    finally:
+        connection.close()
+
+
 def save_intraday_5m_bars(bars, database_file=None):
     if not bars:
         return 0

@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from core.buy_list_engine import BuyListEngine
@@ -113,8 +113,9 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             "Value": "6000000000",
             "EXIT": "0",
         }
+        t_day = datetime(2026, 12, 9, 10, 0, 0).astimezone()
         events = state.update([row_in])
-        buy_ev = buy_list.update(events["current"], {"UNVR": row_in})
+        buy_ev = buy_list.update(events["current"], {"UNVR": row_in}, now_dt=t_day)
         self.assertEqual(len(buy_ev["new_buys"]), 1)
         self.assertIn("UNVR", state.previous_map)
         self.assertIn("UNVR", buy_list.active_buys)
@@ -122,12 +123,12 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
         # Price moves >= 5% above buy_price (1585 * 1.05 = 1664.25 -> 1665) then pulls back to trailing sell (1605)
         row_peak = dict(row_in, **{"DEBUG Daily High": "1665", "Last Price": "1665"})
         events_peak = state.update([row_peak])
-        buy_ev_peak = buy_list.update(events_peak["current"], {"UNVR": row_peak})
+        buy_ev_peak = buy_list.update(events_peak["current"], {"UNVR": row_peak}, now_dt=t_day)
         self.assertEqual(buy_ev_peak["sells"], [])
 
         row_trail = dict(row_in, **{"DEBUG Daily High": "1665", "Last Price": "1605"})
         events2 = state.update([row_trail])
-        buy_ev2 = buy_list.update(events2["current"], {"UNVR": row_trail})
+        buy_ev2 = buy_list.update(events2["current"], {"UNVR": row_trail}, now_dt=t_day)
         self.assertEqual(len(buy_ev2["sells"]), 1)
         self.assertEqual(buy_ev2["sells"][0]["sell_reason"], "TRAILING_SELL")
         self.assertNotIn("UNVR", buy_list.active_buys)
@@ -144,13 +145,13 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             "EXIT": "0",
         }
         events3 = state.update([row_trail, row_sl_entry])
-        buy_ev3 = buy_list.update(events3["current"], {"UNVR": row_trail, "TLKM": row_sl_entry})
+        buy_ev3 = buy_list.update(events3["current"], {"UNVR": row_trail, "TLKM": row_sl_entry}, now_dt=t_day)
         self.assertEqual(len(buy_ev3["new_buys"]), 1)
         self.assertEqual(buy_ev3["new_buys"][0]["ticker"], "TLKM")
 
         row_sl = dict(row_sl_entry, **{"Last Price": "1535"})  # <= floor(1585*0.97=1537.45)=1535
         events4 = state.update([row_trail, row_sl])
-        buy_ev4 = buy_list.update(events4["current"], {"UNVR": row_trail, "TLKM": row_sl})
+        buy_ev4 = buy_list.update(events4["current"], {"UNVR": row_trail, "TLKM": row_sl}, now_dt=t_day)
         self.assertIn("TLKM", buy_ev4["stoploss_tickers"])
         forced = state.force_exit_tickers(buy_ev4["stoploss_tickers"], {"TLKM": row_sl})
         self.assertEqual(len(forced), 1)
@@ -330,6 +331,7 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
 
     def test_buy_list_blocks_rebuy_same_day_after_trailing_sell(self):
         engine = BuyListEngine()
+        t_day = datetime(2026, 12, 9, 10, 0, 0).astimezone()
         # 1. Entry BUY @ 775 (BOW 770 - 785, avg 770)
         res1 = engine.update([{
             "Ticker": "BRPT",
@@ -338,7 +340,7 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             "DEBUG Daily High": "785",
             "DEBUG Daily Low": "730",
             "EXIT": "0",
-        }])
+        }], now_dt=t_day)
         self.assertEqual(len(res1["new_buys"]), 1)
 
         # 2. Position itself rallies >= +5% (815 >= 775*1.05) then pulls back to breakeven 775 -> TRAILING_SELL
@@ -349,7 +351,7 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             "DEBUG Daily High": "815",
             "DEBUG Daily Low": "730",
             "EXIT": "0",
-        }])
+        }], now_dt=t_day)
         self.assertEqual(res_peak["sells"], [])
 
         res2 = engine.update([{
@@ -359,7 +361,7 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             "DEBUG Daily High": "815",
             "DEBUG Daily Low": "730",
             "EXIT": "0",
-        }])
+        }], now_dt=t_day)
         self.assertEqual(len(res2["sells"]), 1)
         self.assertEqual(res2["sells"][0]["sell_reason"], "TRAILING_SELL")
         self.assertGreaterEqual(res2["sells"][0]["return_pct"], 0.0)
@@ -373,12 +375,13 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             "DEBUG Daily High": "815",
             "DEBUG Daily Low": "730",
             "EXIT": "0",
-        }])
+        }], now_dt=t_day)
         self.assertEqual(res3["new_buys"], [])
         self.assertEqual(res3["current"], [])
 
     def test_trailing_sell_requires_5pct_from_buy_and_locks_breakeven(self):
         engine = BuyListEngine()
+        t_day = datetime(2026, 12, 9, 10, 0, 0).astimezone()
         # Daily High (810) is already >= Avg (770) * 1.05, but we just bought at 780.
         # Trailing must NOT be active yet and must NOT sell at 770.
         res_buy = engine.update([{
@@ -388,7 +391,7 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             "DEBUG Daily High": "810",
             "DEBUG Daily Low": "730",
             "EXIT": "0",
-        }])
+        }], now_dt=t_day)
         self.assertEqual(len(res_buy["new_buys"]), 1)
         self.assertIsNone(res_buy["new_buys"][0]["trailing_price"])
 
@@ -399,12 +402,13 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             "DEBUG Daily High": "810",
             "DEBUG Daily Low": "730",
             "EXIT": "0",
-        }])
+        }], now_dt=t_day)
         self.assertEqual(res_dip["sells"], [])
         self.assertEqual(len(res_dip["current"]), 1)
 
     def test_buy_list_ignores_exit1_and_sells_on_haki_spike(self):
         engine = BuyListEngine()
+        t_day = datetime(2026, 12, 9, 10, 0, 0).astimezone()
         row = {
             "Ticker": "UNVR",
             "Last Price": "1585",
@@ -413,17 +417,17 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             "DEBUG Daily Low": "1550",
             "EXIT": "0",
         }
-        res_buy = engine.update([row], {"UNVR": row})
+        res_buy = engine.update([row], {"UNVR": row}, now_dt=t_day)
         self.assertEqual(len(res_buy["new_buys"]), 1)
 
         # EXIT=1 removes UNVR from filter_rows, but BuyList must keep it open
         row_exit1 = dict(row, EXIT="1", **{"Last Price": "1570"})
-        res_hold = engine.update([], {"UNVR": row_exit1})
+        res_hold = engine.update([], {"UNVR": row_exit1}, now_dt=t_day)
         self.assertEqual(res_hold["sells"], [])
         self.assertEqual(len(res_hold["current"]), 1)
 
         # HAKI_SPIKE triggers HAKI_SPIKE sell and blocks same-day re-buy
-        res_haki = engine.update([], {"UNVR": row_exit1}, haki_tickers={"UNVR"})
+        res_haki = engine.update([], {"UNVR": row_exit1}, now_dt=t_day, haki_tickers={"UNVR"})
         self.assertEqual(len(res_haki["sells"]), 1)
         self.assertEqual(res_haki["sells"][0]["sell_reason"], "HAKI_SPIKE")
         self.assertEqual(res_haki["current"], [])
@@ -850,9 +854,11 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
         below_ma13 = {**base, "MA8 Daily": 950.0, "MA13 Daily": 1060.0}
         self.assertFalse(ScreeningService.watchlist_entry_conditions(below_ma13))
 
-        # 3. Daily Low must NOT be lower than Prev Low (Daily Low < Prev Low -> Skip)
-        broke_prev_low = {**base, "DEBUG Daily Low": 985.0, "Prev Low": 990.0}
-        self.assertFalse(ScreeningService.watchlist_entry_conditions(broke_prev_low))
+        # 3. Last Price must be > Prev Low (even if intraday Low dipped below Prev Low earlier!)
+        dipped_but_recovered = {**base, "DEBUG Daily Low": 980.0, "Last Price": 1050.0, "Prev Low": 990.0}
+        self.assertTrue(ScreeningService.watchlist_entry_conditions(dipped_but_recovered))
+        still_below_prev_low = {**base, "Last Price": 990.0, "Prev Low": 990.0, "MA8 Daily": 950.0, "MA13 Daily": 940.0}
+        self.assertFalse(ScreeningService.watchlist_entry_conditions(still_below_prev_low))
 
         # 4. 5-minute Value >= (Avg13D / 20) * mult AND 5-minute Volume >= mult * 5m prev_ma13_lot
         from services.volume_surge_tracker import VolumeSurgeTracker
@@ -912,6 +918,95 @@ class ScalpingRulesAndBuyListTests(unittest.TestCase):
             "Avg Value 13D": 20_000_000_000.0,
         }], now_dt=datetime(2026, 12, 8, 9, 20, 0).astimezone())
         self.assertTrue(r_later["metrics"]["WL5M"]["watchlist_5m_surge_ok"])
+
+    def test_buy_list_new_optimizations_and_improved_trailing(self):
+        from services.haka_haki_tracker import HakaHakiTracker
+
+        engine = BuyListEngine()
+        base_row = {
+            "Ticker": "BUMI",
+            "Last Price": "204",
+            "Avg Price": "202",
+            "Prev High": "200",
+            "DEBUG Daily High": "208",
+            "DEBUG Daily Low": "196",
+            "EXIT": "0",
+        }
+
+        # 1. First 30 minutes (09:00-09:29:59): NO new BUY entries
+        res_early = engine.update(
+            [base_row],
+            {"BUMI": base_row},
+            now_dt=datetime(2026, 12, 9, 9, 15, 0).astimezone(),
+        )
+        self.assertEqual(res_early["new_buys"], [])
+
+        # 2. Must Break H-1 (Last Price > Prev High)
+        not_break = dict(base_row, **{"Last Price": "200", "Prev High": "200"})
+        res_no_brk = engine.update(
+            [not_break],
+            {"BUMI": not_break},
+            now_dt=datetime(2026, 12, 9, 9, 35, 0).astimezone(),
+        )
+        self.assertEqual(res_no_brk["new_buys"], [])
+
+        # 3. Same-day Watchlist RE-ENTRY is blocked
+        reentry_row = dict(base_row, _event="RE-ENTRY")
+        res_re = engine.update(
+            [reentry_row],
+            {"BUMI": reentry_row},
+            now_dt=datetime(2026, 12, 9, 9, 35, 0).astimezone(),
+            reentry_tickers={"BUMI"},
+        )
+        self.assertEqual(res_re["new_buys"], [])
+
+        # 4. HAKI > 2x blocks BUY (2x allowed, 3x blocked)
+        res_haki_2 = engine.update(
+            [base_row],
+            {"BUMI": base_row},
+            now_dt=datetime(2026, 12, 9, 9, 35, 0).astimezone(),
+            haki_counts={"BUMI": 2},
+        )
+        self.assertEqual(len(res_haki_2["new_buys"]), 1)
+
+        engine_h3 = BuyListEngine()
+        res_haki_3 = engine_h3.update(
+            [base_row],
+            {"BUMI": base_row},
+            now_dt=datetime(2026, 12, 9, 9, 35, 0).astimezone(),
+            haki_counts={"BUMI": 3},
+        )
+        self.assertEqual(res_haki_3["new_buys"], [])
+
+        # HakaHakiTracker counts distinct cooldown-gated HAKI_SPIKE alerts
+        tracker = HakaHakiTracker(
+            min_val_15m_pct=5.0,
+            min_delta_value_rp=2_000_000_000.0,
+            min_vol_surge_ratio=1.0,
+            cooldown_seconds=300,
+        )
+        t0 = datetime(2026, 12, 9, 9, 30, 0).astimezone()
+        for k in range(3):
+            dt_base = t0 + timedelta(minutes=k * 12)
+            v_base = 1_000_000_000.0 + k * 5_000_000_000.0
+            tracker.update([{"Ticker": "HAKI", "Value": v_base, "Avg Value 13D": 10_000_000_000.0, "Haka/Haki %": 60.0, "Last Price": 500.0}], now_dt=dt_base)
+            tracker.update([{"Ticker": "HAKI", "Value": v_base + 100_000_000.0, "Avg Value 13D": 10_000_000_000.0, "Haka/Haki %": 60.0, "Last Price": 500.0}], now_dt=dt_base + timedelta(minutes=1))
+            tracker.update([{"Ticker": "HAKI", "Value": v_base + 3_100_000_000.0, "Avg Value 13D": 10_000_000_000.0, "Haka/Haki %": 20.0, "Last Price": 490.0}], now_dt=dt_base + timedelta(minutes=6))
+        self.assertEqual(tracker.haki_counts.get("HAKI"), 3)
+
+        # 5. Improved Exit: Breakeven lock at +2.5% and tight trailing at +3.5% (-1.5% from peak, min +1.5%)
+        be_lvl = compute_sell_levels(1025, 1025, 980, buy_price=1000, highest_since_buy=1025)
+        self.assertTrue(be_lvl["trailing_active"])
+        self.assertEqual(be_lvl["trailing_price"], 1000.0)
+
+        # Rally to +10% (1100 from 1000, day low 950) -> High - Range/2 = 1025,
+        # but -1.5% from peak 1100 = 1083.5 -> floor 1080 (+8.0% locked!)
+        tr_lvl = compute_sell_levels(1085, 1100, 950, buy_price=1000, highest_since_buy=1100)
+        self.assertTrue(tr_lvl["trailing_active"])
+        self.assertEqual(tr_lvl["trailing_price"], 1080.0)
+        self.assertFalse(tr_lvl["is_trailing_sell"])
+        tr_hit = compute_sell_levels(1080, 1100, 950, buy_price=1000, highest_since_buy=1100)
+        self.assertTrue(tr_hit["is_trailing_sell"])
 
 
 if __name__ == "__main__":

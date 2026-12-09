@@ -189,11 +189,9 @@ def compute_sell_levels(
     highest_since_buy=None,
 ):
     """
-    Calculate Stoploss (-3% from buy_price), Warning Sell (> 1/3 range from High),
-    and Trailing Sell (>= 1/2 range from High), all floored to BEI ticks.
-    When highest_since_buy is tracked, Trailing/Warning Sell activates only after
-    the position itself reaches >= +5% above buy_price, and locks at least at
-    breakeven (floor_idx_price(buy_price)).
+    Calculate Stoploss (-3% from buy_price), Breakeven Lock (+2.5%),
+    and Trailing Sell (+3.5%, trail -1.5% from peak with min +1.5% lock,
+    or High - 1/2 range if higher), all floored to BEI ticks.
     """
     last = safe_number(last_price)
     high = safe_number(high_price)
@@ -203,28 +201,56 @@ def compute_sell_levels(
     peak_buy = safe_number(highest_since_buy)
 
     sl_price = floor_idx_price(buy * 0.97) if buy is not None and buy > 0 else None
+    has_range = high is not None and low is not None and high > low > 0
+    daily_range = (high - low) if has_range else None
 
     if peak_buy is not None and buy is not None and buy > 0:
-        trailing_active = peak_buy >= buy * 1.05
+        if peak_buy >= buy * 1.035:
+            trailing_active = True
+            range_trail = floor_idx_price(high - daily_range / 2.0) if has_range else None
+            profit_trail = floor_idx_price(peak_buy * 0.985)
+            min_lock = floor_idx_price(buy * 1.015)
+            trail_candidates = [x for x in (range_trail, profit_trail, min_lock) if x is not None]
+            trailing_price = max(trail_candidates) if trail_candidates else None
+
+            warn_range = floor_idx_price(high - daily_range / 3.0) if has_range else None
+            warn_peak = floor_idx_price(peak_buy * 0.99)
+            warn_min = floor_idx_price(buy * 1.02)
+            warn_candidates = [x for x in (warn_range, warn_peak, warn_min) if x is not None]
+            warning_price = max(warn_candidates) if warn_candidates else None
+            if trailing_price is not None and (warning_price is None or warning_price <= trailing_price):
+                warning_price = step_up_idx_ticks(trailing_price, 1)
+        elif peak_buy >= buy * 1.025:
+            trailing_active = True
+            breakeven_floor = floor_idx_price(buy)
+            trailing_price = breakeven_floor
+            warn_be = floor_idx_price(buy * 1.01)
+            warning_price = (
+                max(warn_be, step_up_idx_ticks(breakeven_floor, 1))
+                if (warn_be is not None and breakeven_floor is not None)
+                else warn_be
+            )
+        else:
+            trailing_active = False
+            warning_price = None
+            trailing_price = None
     else:
         trailing_active = (
             avg is None
             or avg <= 0
             or (high is not None and high >= avg * 1.05)
         )
-
-    if trailing_active and high is not None and low is not None and high > low > 0:
-        daily_range = high - low
-        warning_price = floor_idx_price(high - daily_range / 3.0)
-        trailing_price = floor_idx_price(high - daily_range / 2.0)
-        if buy is not None and buy > 0:
-            breakeven_floor = floor_idx_price(buy)
-            if breakeven_floor is not None:
-                warning_price = max(warning_price, breakeven_floor) if warning_price is not None else breakeven_floor
-                trailing_price = max(trailing_price, breakeven_floor) if trailing_price is not None else breakeven_floor
-    else:
-        warning_price = None
-        trailing_price = None
+        if trailing_active and has_range:
+            warning_price = floor_idx_price(high - daily_range / 3.0)
+            trailing_price = floor_idx_price(high - daily_range / 2.0)
+            if buy is not None and buy > 0:
+                breakeven_floor = floor_idx_price(buy)
+                if breakeven_floor is not None:
+                    warning_price = max(warning_price, breakeven_floor) if warning_price is not None else breakeven_floor
+                    trailing_price = max(trailing_price, breakeven_floor) if trailing_price is not None else breakeven_floor
+        else:
+            warning_price = None
+            trailing_price = None
 
     is_sl = sl_price is not None and last is not None and last <= sl_price
     is_trailing_sell = trailing_active and trailing_price is not None and last is not None and last <= trailing_price

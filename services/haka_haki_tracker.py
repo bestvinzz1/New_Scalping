@@ -18,6 +18,7 @@ class HakaHakiTracker:
         min_flow_dominance_pct=75.0,
         min_delta_haka=0.0,
         cooldown_seconds=300,
+        initial_haki_counts=None,
     ):
         self.window = timedelta(minutes=window_minutes)
         self.min_val_15m_pct = float(min_val_15m_pct)
@@ -30,12 +31,18 @@ class HakaHakiTracker:
         self.bucket_history = {}
         self.last_bucket_at = {}
         self.last_alert_at = {}
+        self.haki_counts = {
+            str(k).strip().upper(): int(v)
+            for k, v in (initial_haki_counts or {}).items()
+            if str(k).strip() and v
+        }
 
     def reset(self):
         self.history.clear()
         self.bucket_history.clear()
         self.last_bucket_at.clear()
         self.last_alert_at.clear()
+        self.haki_counts.clear()
 
     def required_delta_value_rp(self, now_dt):
         """Return flat minimum delta value (default 2B) over the rolling window."""
@@ -170,6 +177,8 @@ class HakaHakiTracker:
                 last_sent = self.last_alert_at.get((ticker, signal))
                 if last_sent is None or (now_dt - last_sent) >= self.cooldown:
                     self.last_alert_at[(ticker, signal)] = now_dt
+                    if signal == "HAKI_SPIKE":
+                        self.haki_counts[ticker] = self.haki_counts.get(ticker, 0) + 1
                     events.append({
                         "event_time": now_iso,
                         "ticker": ticker,
@@ -192,4 +201,5 @@ class HakaHakiTracker:
             "metrics": metrics,
             "events": events,
             "haka_watchlist_tickers": haka_watchlist_tickers,
+            "haki_counts": dict(self.haki_counts),
         }
